@@ -170,3 +170,158 @@ def test_ngrams_skip_stopword_edges():
     g = ngrams("¿El día de mi próxima cita médica?")
     assert "próxima cita médica" in g and "cita médica" in g
     assert not any(x.startswith("de ") or x.endswith(" mi") for x in g)
+
+
+BASE = {"refers_to_previous": 0.0, "pick_skill": "calendar", "menu": "check_availability", "enough_info": 0.05, "pick_selector": "next",
+        "pick_search_target": lambda st, q: next(iter(q["criteria"])), "sufficient": 0.9}
+
+
+def _many_traps(tmp_path, embedder):
+    """Cardiology appointment far in the future, behind many similar-looking events."""
+    ics = tmp_path / "many.ics"
+    body = ["BEGIN:VCALENDAR"]
+    titles = [f"Cita médica falsa {i}" for i in range(12)] + ["Control cardiología – Dr. Méndez"]
+    for i, t in enumerate(titles):
+        y = 2027 if i < 12 else 2036
+        body += ["BEGIN:VEVENT", f"UID:{i}", f"DTSTART:{y}0{(i % 9) + 1}10T090000", f"DTEND:{y}0{(i % 9) + 1}10T100000",
+                 f"SUMMARY:{t}", "END:VEVENT"]
+    body.append("END:VCALENDAR")
+    ics.write_text("\n".join(body), encoding="utf-8")
+    spec = importlib.util.spec_from_file_location("cal_skill2", ROOT / "SOMe-Skills" / "calendar" / "skill.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.build({"ics_path": str(ics), "search": {"k": 4}}, embedder, ROOT)
+
+
+def test_more_pages_until_found(tmp_path):
+    emb = HashEmbedder()
+    skill = _many_traps(tmp_path, emb)
+    steps = []
+
+    def next_step(state, q):
+        accepted = state["context"]["findings"]["accepted"]
+        step = "resolve" if accepted else "more_same_source"
+        steps.append(step)
+        return step
+
+    s1 = ScriptedSystemOne({**BASE, "next_step": next_step},
+                           about=lambda f: 0.9 if "cardiología" in f["title"] else 0.0)
+    eng = Engine(s1, emb, Store(tmp_path / "t.db"), [skill], limits={"max_pages": 5, "max_search_iterations": 6})
+    reply = eng.handle("¿Mi próxima cita médica?", now=NOW)
+    assert "2036" in reply
+    assert steps[-1] == "resolve" and "more_same_source" in steps
+
+
+def test_more_same_source_not_offered_after_last_page(tmp_path):
+    emb = HashEmbedder()
+    skill = _many_traps(tmp_path, emb)
+    offered = []
+
+    def next_step(state, q):
+        offered.append(set(q["criteria"]))
+        return "more_same_source" if "more_same_source" in q["criteria"] else "give_up"
+
+    s1 = ScriptedSystemOne({**BASE, "next_step": next_step}, about=lambda f: 0.0)
+    eng = Engine(s1, emb, Store(tmp_path / "t.db"), [skill], limits={"max_pages": 2})
+    assert eng.handle("¿Mi próxima cita médica?", now=NOW).startswith("No encontré")
+    assert "more_same_source" in offered[0] and "more_same_source" not in offered[1]
+
+
+def test_other_target_switches_search_phrase(tmp_path, setup):
+    emb, store, skill = setup
+    targets = []
+
+    def pick_target(state, q):
+        opts = list(q["criteria"])
+        choice = opts[0]
+        targets.append(choice)
+        return choice
+
+    s1 = ScriptedSystemOne({**BASE, "pick_search_target": pick_target,
+                            "next_step": lambda st, q: "other_target" if "other_target" in q["criteria"] else "give_up"},
+                           about=lambda f: 0.0)
+    Engine(s1, emb, store, [skill]).handle("¿Mi próxima cita médica?", now=NOW)
+    assert len(targets) >= 2 and len(set(targets)) == len(targets)  # never repeats a phrase
+
+
+def test_threshold_is_inclusive_and_hard(setup):
+    emb, store, skill = setup
+    s1 = ScriptedSystemOne({**BASE, "next_step": lambda st, q: "resolve" if "resolve" in q["criteria"] else "give_up"},
+                           about=lambda f: 0.5 if "cardiología" in f["title"] else 0.4999)
+    reply = Engine(s1, emb, store, [skill]).handle("¿Mi próxima cita médica?", now=NOW)
+    assert "14 de marzo de 2036" in reply
+
+
+def test_call_budget_stops_the_loop(setup):
+    emb, store, skill = setup
+    s1 = ScriptedSystemOne({**BASE, "next_step": lambda st, q: "more_same_source" if "more_same_source" in q["criteria"]
+                            else "other_target" if "other_target" in q["criteria"] else "give_up"},
+                           about=lambda f: 0.0)
+    eng = Engine(s1, emb, store, [skill], limits={"max_calls": 6})
+    reply = eng.handle("¿Mi próxima cita médica?", now=NOW)
+    assert "pasos" in reply and len(s1.calls) == 6
+
+
+def test_low_confidence_skill_is_rejected(setup):
+    emb, store, skill = setup
+
+    class Unsure(ScriptedSystemOne):
+        def call(self, state, questions, images=None):
+            res = super().call(state, questions, images)
+            for a in res.answers.values():
+                if a.type == "choice":
+                    a.raw["probabilities"] = {k: (0.55 if k == a.raw["choice"] else 0.45 / (len(a.raw["probabilities"]) - 1))
+                                              for k in a.raw["probabilities"]}
+            return res
+
+    reply = Engine(Unsure({"pick_skill": "calendar"}), emb, store, [skill]).handle("algo del calendario", now=NOW)
+    assert reply == "No sé ayudarte con eso todavía."
+
+
+def test_impossible_date_answers_gracefully(setup):
+    emb, store, skill = setup
+    menu = {"action": "check_availability", "date": "pick_date", "year": "2027", "month": "february", "day": "30"}
+    s1 = ScriptedSystemOne({**BASE, "enough_info": 1.0,
+                            "menu": lambda st, q: menu[st["context"]["current_menu"]["name"]]})
+    assert Engine(s1, emb, store, [skill]).handle("¿Qué tengo el 30 de febrero de 2027?", now=NOW) == "Esa fecha no existe."
+
+
+def test_guest_cannot_view_events_but_can_check_availability(setup):
+    emb, store, skill = setup
+    s1 = ScriptedSystemOne({**BASE, "enough_info": 1.0,
+                            "menu": lambda st, q: {"action": "view_events", "date": "tomorrow"}[st["context"]["current_menu"]["name"]]})
+    reply = Engine(s1, emb, store, [skill]).handle("¿Qué tiene mañana?", role="guest", now=NOW)
+    assert reply == "No tengo permiso para hacer eso."
+    s1 = ScriptedSystemOne({**BASE, "enough_info": 1.0,
+                            "menu": lambda st, q: {"action": "check_availability", "date": "tomorrow"}[st["context"]["current_menu"]["name"]]})
+    reply = Engine(s1, emb, store, [skill]).handle("¿Tiene libre mañana?", role="guest", now=NOW)
+    assert reply.startswith("El 8 de diciembre de 2026 tienes libre")
+
+
+def test_guest_never_sees_findings_of_restricted_skills(setup):
+    """Options offered to a guest's PICK_SKILL only include skills that expose something."""
+    emb, store, skill = setup
+    s1 = ScriptedSystemOne({"pick_skill": "none"})
+    Engine(s1, emb, store, [skill]).handle("muéstrame sus correos", role="guest", now=NOW)
+    assert set(s1.calls[0]["questions"]["pick_skill"]["criteria"]) == {"calendar", "none"}
+
+
+def test_every_call_is_logged_in_the_tree(setup):
+    emb, store, skill = setup
+    s1 = ScriptedSystemOne({**BASE, "next_step": "resolve"},
+                           about=lambda f: 0.95 if "cardiología" in f["title"] else 0.0)
+    eng = Engine(s1, emb, store, [skill])
+    eng.handle("¿Mi próxima cita médica?", now=NOW)
+    nodes = store.nodes("msg_000001")
+    assert sum(1 for n in nodes if n["kind"] == "system_one") == len(s1.calls)
+    assert nodes[0]["name"] == "message" and nodes[-1]["name"] == "reply"
+    assert all(n["id"].startswith("msg_000001/n") for n in nodes)
+
+
+def test_every_skill_menu_offers_none(setup):
+    emb, store, skill = setup
+    s1 = ScriptedSystemOne({**BASE, "menu": "none"})
+    reply = Engine(s1, emb, store, [skill]).handle("Borra todo mi calendario", now=NOW)
+    assert reply == "No puedo hacer eso."
+    assert "none" in s1.calls[-1]["questions"]["menu"]["criteria"]
+    assert not any(n["kind"] == "flow" for n in store.nodes("msg_000001"))

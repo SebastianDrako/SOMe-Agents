@@ -19,7 +19,7 @@ the a an and or of to in on at for with is are was be do does my me i you your w
 WORD = re.compile(r"[\wáéíóúüñÁÉÍÓÚÜÑ]+", re.UNICODE)
 
 
-def ngrams(text: str, n_max: int = 3) -> list[str]:
+def ngrams(text: str, n_max: int = 4) -> list[str]:
     words = WORD.findall(text.lower())
     out = []
     for n in range(1, n_max + 1):

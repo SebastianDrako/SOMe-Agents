@@ -82,6 +82,8 @@ class Engine:
             reply = self._run(run)
         except Reply as r:
             reply = r.text
+        except PermissionDenied:
+            reply = "No tengo permiso para hacer eso."
         self._log(run, "code", "reply", {}, {"text": reply})
         self.store.save_message(mid, role, text, reply)
         return reply
@@ -149,8 +151,13 @@ class Engine:
     def _resolve_menu(self, run: Run, menu: Menu, param_store: dict | None = None):
         opts = {o.name: o for o in menu.resolve_options(run.ctx)}
         crit = {n: o.description for n, o in opts.items()}
+        skill_menu = param_store is None  # engine trees (dates…) are only entered when ENOUGH_INFO is true
+        if skill_menu:
+            crit["none"] = "What the user asks for is not among these options."
         ans = self._ask_one(run, "MENU", Q.MENU(menu.instructions, crit),
                             self._state(run, current_menu={"name": menu.name}))
+        if ans.choice == "none":
+            raise Reply("No puedo hacer eso.")
         if ans.probability < self.thr["MENU"]:
             raise Reply("No estoy seguro de qué quieres hacer. ¿Puedes reformularlo?")
         opt = opts[ans.choice]

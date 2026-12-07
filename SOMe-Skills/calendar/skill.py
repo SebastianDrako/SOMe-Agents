@@ -54,6 +54,12 @@ class CalendarData:
         loc = e.get("location") or ""
         return f"{e.get('summary', '')} — {loc}" if loc else e.get("summary", "")
 
+    def events_overlapping(self, lo: datetime, hi: datetime) -> list[dict]:
+        """Events that overlap [lo, hi), including ones that started the day before."""
+        j = int(np.searchsorted(self.starts, np.datetime64(hi, "m")))
+        i = int(np.searchsorted(self.starts, np.datetime64(lo, "m") - np.timedelta64(2, "D")))
+        return [e for e in self.events[i:j] if e.get("dtend", e["dtstart"]) > lo]
+
     def on_day(self, d: date) -> list[dict]:
         lo = np.datetime64(datetime(d.year, d.month, d.day), "m")
         hi = lo + np.timedelta64(1, "D")
@@ -123,16 +129,20 @@ def make_flows(data: CalendarData, cfg: dict):
 
     def free_slots(params: dict, ctx: Context) -> dict:
         d = _day(params)
-        cursor = datetime(d.year, d.month, d.day, start_h)
-        end = datetime(d.year, d.month, d.day, end_h)
-        slots = []
-        for e in data.on_day(d):
-            s, f = max(e["dtstart"], cursor), e.get("dtend", e["dtstart"])
-            if s - cursor >= min_free and cursor < end:
-                slots.append(f"{cursor:%H:%M}–{min(s, end):%H:%M}")
+        day_start = datetime(d.year, d.month, d.day, start_h)
+        day_end = datetime(d.year, d.month, d.day, end_h)
+        # Busy intervals clipped to working hours; zero-length events do not block time.
+        busy = sorted((max(e["dtstart"], day_start), min(e.get("dtend", e["dtstart"]), day_end))
+                      for e in data.events_overlapping(day_start, day_end))
+        slots, cursor = [], day_start
+        for s, f in busy:
+            if f <= s:
+                continue
+            if s - cursor >= min_free:
+                slots.append(f"{cursor:%H:%M}–{s:%H:%M}")
             cursor = max(cursor, f)
-        if end - cursor >= min_free:
-            slots.append(f"{cursor:%H:%M}–{end:%H:%M}")
+        if day_end - cursor >= min_free:
+            slots.append(f"{cursor:%H:%M}–{day_end:%H:%M}")
         return {"date": fmt_date_es(d), "slots": fmt_list_es(slots), "has_slots": bool(slots),
                 "start": f"{start_h:02d}:00", "end": f"{end_h:02d}:00"}
 

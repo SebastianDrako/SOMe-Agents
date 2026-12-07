@@ -46,8 +46,8 @@ def PICK_SELECTOR(options: dict[str, str | None]) -> dict:
 
 def PICK_SEARCH_TARGET(selector: str, options: list[str]) -> dict:
     return choice(
-        "Which phrase from the user's question names what must be searched for, without the words "
-        f'that express the selection "{selector}" already chosen?',
+        "Which phrase from the user's question names most specifically what must be searched for? "
+        f'Leave out the words that express the selection "{selector}", which is already chosen.',
         {o: None for o in options},
     )
 

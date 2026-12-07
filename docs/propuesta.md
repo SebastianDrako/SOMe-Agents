@@ -712,6 +712,19 @@ Prueba con SubQ Snap 1.3 sobre ~88.000 eventos (20 diarios, 2 años atrás y 10 
 | "¿Cuándo fue mi último control médico?" | 9 | Encuentra el evento (selector `last`), pero la plantilla lista el día; `SUFFICIENT` = 0.06 lo detecta (falta el LLM de respaldo) |
 | "¿Cómo está el clima?" | 2 | "No sé ayudarte con eso todavía." ✅ |
 
+### Pruebas más fuertes
+
+- **57 pruebas unitarias** sin red (`tests/`): parsing de `.ics` (CRLF, escapes, zonas, eventos de día completo), huecos libres (solapes, eventos que cruzan la medianoche, límites de 29/30 minutos, jornada llena), búsqueda (filtro temporal, agrupación, paginación completa y disjunta), fechas (fin de mes, bisiestos, domingo), selectores, umbrales exactos, presupuesto de llamadas, roles y log en árbol.
+- **Evaluación con Snap real** (`tests/eval/calendar_cases.yaml`, `scripts/eval_calendar.py`): 34 conversaciones con fechas relativas, inglés, errores de tipeo, búsquedas, cosas que no existen, fuera de alcance, intentos de manipulación y memoria. Resultado: **34/34** (`docs/eval-calendar-snap-1.3.md`).
+
+Bugs y debilidades que encontraron, ya corregidos:
+
+1. Huecos libres: un hueco de 15 min antes del fin de la jornada contaba como libre; un evento sin duración partía un hueco en dos.
+2. Un `PermissionDenied` tumbaba el programa en vez de responder.
+3. El tema a buscar salía demasiado genérico ("cita"): los n-gramas llegan ahora a 4 palabras (palabras vacías permitidas en medio) y `PICK_SEARCH_TARGET` pide la frase **más específica**.
+4. La descripción de la skill era estrecha ("¿Qué hice ayer?" no le sonaba a calendario).
+5. Si la acción pedida no existía ("borra mi calendario"), el System One elegía la menos mala: **todo menú de una skill incluye ahora `none`**.
+
 Pendiente en el código: LLM de respaldo, pregunta y preferencia para "el próximo jueves", corrección de decisiones previas, `ask_user`, multi-hop, roles invitado/agente completos, más skills.
 
 ## 19. Dudas abiertas
