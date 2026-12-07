@@ -1,0 +1,29 @@
+# SOMe Agents — global configuration
+
+system_one:
+  active: snap                       # the master switches the provider here: jev | snap
+  providers:
+    jev:
+      base_url: "https://api.typesafe.ai/v1"
+      model: "jev-1.14.0"
+      api_key_env: "JEV_API_KEY"       # name of the environment variable, never the key itself
+    snap:
+      base_url: "https://api.subq.ai/v1"
+      model: "subq-snap-1.3"
+      api_key_env: "SUBQ_API_KEY"
+  thresholds:                          # one set per provider (see some_agents/engine.py for defaults)
+    jev:  { REFERS_TO_PREVIOUS: 0.7, PICK_SKILL: 0.6, IS_ABOUT: 0.5 }
+    snap: { REFERS_TO_PREVIOUS: 0.7, PICK_SKILL: 0.6, IS_ABOUT: 0.5 }
+
+embeddings:
+  backend: gemma                     # gemma | hash (hash: offline tests only)
+  variant: model_quantized
+  dim: 768
+
+storage:
+  path: "data/some.db"
+
+limits:
+  max_calls: 40
+  max_search_iterations: 6
+  max_pages: 3

@@ -686,14 +686,42 @@ Las tres corridas dieron **valores idénticos**: Snap 1.3 fue determinista con l
 
 ---
 
+## 18b. Primera versión implementada
+
+Lo que ya corre (ver `README.md`):
+
+- Motor genérico, skill `calendar` sobre `.ics`, memoria mínima (`REFERS_TO_PREVIOUS` + explicación), log en árbol en SQLite, CLI.
+- EmbeddingGemma 2 local (ONNX, cuantizado). **Es multimodal** (texto, imagen, audio y video en un mismo espacio de 768 dimensiones), así que sirve también para imágenes de correos.
+
+Decisiones tomadas al implementar:
+
+- `ENOUGH_INFO` solo se pregunta en menús tipados (los que piden un valor). Un menú normal siempre se puede elegir.
+- Si solo hay una fuente compatible, no se pregunta `PICK_SOURCE`: una sola opción no es una decisión (queda registrado en el log).
+- El menú raíz incluye la opción `none` ("no es sobre ninguna skill").
+- La búsqueda agrupa los eventos con el mismo texto y conserva el representante que prefiere el selector (p. ej. la próxima ocurrencia); el resto se informa como `similar_events`. Sin esto, el top-k se llena de copias del mismo evento recurrente.
+
+Prueba con SubQ Snap 1.3 sobre ~88.000 eventos (20 diarios, 2 años atrás y 10 adelante):
+
+| Mensaje | Llamadas S1 | Resultado |
+|---|---|---|
+| "¿El día de mi próxima cita médica, a dónde tengo un espacio libre?" | 8 | Encuentra la cardiología de 2036 entre las trampas y da los huecos libres ✅ |
+| "¿Qué cita tomaste?" (siguiente mensaje) | 1 | Explica qué evento tomó ✅ |
+| "¿Qué tengo mañana?" | 6 | Lista los eventos del día siguiente ✅ |
+| "¿Tengo algo libre el próximo jueves?" | 8 | Elige el jueves de la semana siguiente (0.72): la ambigüedad prevista en §9 |
+| "¿Qué tenía hace dos semanas?" | 9 | `offset → weeks → ago → 2` ✅ |
+| "¿Cuándo fue mi último control médico?" | 9 | Encuentra el evento (selector `last`), pero la plantilla lista el día; `SUFFICIENT` = 0.06 lo detecta (falta el LLM de respaldo) |
+| "¿Cómo está el clima?" | 2 | "No sé ayudarte con eso todavía." ✅ |
+
+Pendiente en el código: LLM de respaldo, pregunta y preferencia para "el próximo jueves", corrección de decisiones previas, `ask_user`, multi-hop, roles invitado/agente completos, más skills.
+
 ## 19. Dudas abiertas
 
-- **Canal inicial**: ¿CLI primero y canales (Telegram…) después?
+- ~~**Canal inicial**~~: CLI primero; canales después.
+- ~~**Gemma Embeddings 2**: confirmar soporte de imágenes~~: confirmado (multimodal).
 - **Calibración**: valores iniciales de umbrales por proveedor; variación entre corridas.
 - **`NEXT_STEP`**: conjunto final de opciones y su criterio.
 - **Convención por defecto** de "el próximo jueves" antes de que el usuario guarde una preferencia.
 - **Tamaños**: `k` inicial por fuente; tope de fragmento en multi-hop.
-- **Gemma Embeddings 2**: confirmar soporte de imágenes.
 - **SubQ Savant**: confirmar compatibilidad de su API con el módulo común de LLM.
 - **Contexto de Jev**: confirmar el límite real.
 - **Agentes**: protocolo de conexión (API, MCP…).

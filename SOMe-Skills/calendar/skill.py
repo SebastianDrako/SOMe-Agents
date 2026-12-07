@@ -1,0 +1,165 @@
+"""Calendar skill: a local .ics file, searchable by meaning, with free-slot lookup."""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+import numpy as np
+
+from some_agents.core import Context, Flow, Item, Menu, Option, Response, Selector, Skill, Source, TypedMenu
+from some_agents.types import fmt_date_es, fmt_list_es
+
+
+# --- data -------------------------------------------------------------------
+
+def _parse_dt(v: str) -> datetime:
+    v = v.strip().rstrip("Z")
+    return datetime.strptime(v, "%Y%m%dT%H%M%S") if "T" in v else datetime.strptime(v, "%Y%m%d")
+
+
+def parse_ics(path: Path) -> list[dict]:
+    events, cur = [], None
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.rstrip("\r")
+        if line == "BEGIN:VEVENT":
+            cur = {}
+        elif line == "END:VEVENT" and cur is not None:
+            events.append(cur)
+            cur = None
+        elif cur is not None and ":" in line:
+            key, val = line.split(":", 1)
+            key = key.split(";", 1)[0]
+            val = val.replace("\\,", ",").replace("\\;", ";").replace("\\n", "\n")
+            if key in ("DTSTART", "DTEND"):
+                cur[key.lower()] = _parse_dt(val)
+            elif key in ("SUMMARY", "LOCATION", "UID"):
+                cur[key.lower()] = val
+    return events
+
+
+class CalendarData:
+    def __init__(self, ics_path: Path, embedder):
+        self.embedder = embedder
+        self.events = sorted(parse_ics(ics_path), key=lambda e: e["dtstart"])
+        self.starts = np.array([e["dtstart"] for e in self.events], dtype="datetime64[m]")
+        texts = [self._text(e) for e in self.events]
+        self.unique_texts = list(dict.fromkeys(texts))
+        index = {t: i for i, t in enumerate(self.unique_texts)}
+        self.text_idx = np.array([index[t] for t in texts])
+        self.text_vecs = embedder.embed(self.unique_texts, "document")
+
+    @staticmethod
+    def _text(e: dict) -> str:
+        loc = e.get("location") or ""
+        return f"{e.get('summary', '')} — {loc}" if loc else e.get("summary", "")
+
+    def on_day(self, d: date) -> list[dict]:
+        lo = np.datetime64(datetime(d.year, d.month, d.day), "m")
+        hi = lo + np.timedelta64(1, "D")
+        i, j = np.searchsorted(self.starts, lo), np.searchsorted(self.starts, hi)
+        return self.events[i:j]
+
+
+# --- search source ------------------------------------------------------------
+
+class CalendarSearch(Source):
+    id = "calendar.search"
+    description = "Search the user's calendar events by meaning."
+    value_types = {"date"}
+    filterable = {"start": "date"}
+
+    def __init__(self, data: CalendarData, k: int):
+        self.data = data
+        self.k = k
+
+    def search(self, text: str, selector: Selector | None, page: int, ctx: Context):
+        d = self.data
+        now = np.datetime64(ctx.now.replace(tzinfo=None), "m")
+        mask = np.ones(len(d.events), bool)
+        if selector and selector.type == "date":           # typed filter before the vector
+            if selector.name == "next":
+                mask = d.starts >= now
+            elif selector.name == "last":
+                mask = d.starts < now
+        idx = np.nonzero(mask)[0]
+        if not len(idx):
+            return [], False
+        q = self.data.embedder.embed([text], "query")[0]
+        text_scores = d.text_vecs @ q
+        # Group events sharing the same text; keep the representative the selector prefers.
+        pick_last = selector is not None and selector.name in ("last", "latest")
+        reps: dict[int, int] = {}
+        counts: dict[int, int] = {}
+        for i in idx:
+            t = int(d.text_idx[i])
+            counts[t] = counts.get(t, 0) + 1
+            if t not in reps or pick_last:
+                reps[t] = int(i)
+        ranked = sorted(reps, key=lambda t: -text_scores[t])
+        chunk = ranked[page * self.k:(page + 1) * self.k]
+        items = []
+        for t in chunk:
+            e = d.events[reps[t]]
+            fields = {"title": e.get("summary"), "start": e["dtstart"].isoformat(timespec="minutes"),
+                      "location": e.get("location", "")}
+            if counts[t] > 1:
+                fields["similar_events"] = counts[t]
+            items.append(Item(id="", fields=fields, values={"date": e["dtstart"]},
+                              score=float(text_scores[t]), group_size=counts[t]))
+        return items, (page + 1) * self.k < len(ranked)
+
+
+# --- flows --------------------------------------------------------------------
+
+def _day(params: dict) -> date:
+    v = params["date"]
+    return v.date() if isinstance(v, datetime) else v
+
+
+def make_flows(data: CalendarData, cfg: dict):
+    start_h, end_h = cfg.get("work_hours", [8, 19])
+    min_free = timedelta(minutes=cfg.get("min_free_minutes", 30))
+
+    def free_slots(params: dict, ctx: Context) -> dict:
+        d = _day(params)
+        cursor = datetime(d.year, d.month, d.day, start_h)
+        end = datetime(d.year, d.month, d.day, end_h)
+        slots = []
+        for e in data.on_day(d):
+            s, f = max(e["dtstart"], cursor), e.get("dtend", e["dtstart"])
+            if s - cursor >= min_free and cursor < end:
+                slots.append(f"{cursor:%H:%M}–{min(s, end):%H:%M}")
+            cursor = max(cursor, f)
+        if end - cursor >= min_free:
+            slots.append(f"{cursor:%H:%M}–{end:%H:%M}")
+        return {"date": fmt_date_es(d), "slots": fmt_list_es(slots), "has_slots": bool(slots),
+                "start": f"{start_h:02d}:00", "end": f"{end_h:02d}:00"}
+
+    def list_events(params: dict, ctx: Context) -> dict:
+        d = _day(params)
+        evs = data.on_day(d)
+        lines = [f"{e['dtstart']:%H:%M} {e.get('summary', '')}" for e in evs]
+        return {"date": fmt_date_es(d), "count": len(evs), "events": "; ".join(lines)}
+
+    check = Flow("check_availability", run=free_slots, effect="read_only", response=Response(
+        "El {date} tienes libre: {slots}.",
+        empty="El {date} no tienes espacios libres entre las {start} y las {end}.", empty_when="has_slots"))
+    view = Flow("view_events", run=list_events, effect="read_only", response=Response(
+        "El {date} tienes {count} eventos: {events}.", empty="El {date} no tienes eventos.", empty_when="count"))
+    return check, view
+
+
+# --- skill --------------------------------------------------------------------
+
+def build(cfg: dict, embedder, root_dir: Path) -> Skill:
+    data = CalendarData(root_dir / cfg["ics_path"], embedder)
+    check, view = make_flows(data, cfg)
+    action = Menu("action", "What does the user want to do with the calendar?", options=[
+        Option("view_events", "See the events of a day.", next=TypedMenu("date", "date", next=view)),
+        Option("check_availability", "Find free time on a day.", next=TypedMenu("date", "date", next=check)),
+    ])
+    description = (root_dir / "SOMe-Skills" / "calendar" / "SKILL.md").read_text(encoding="utf-8").strip()
+    return Skill(name="calendar", description=description, root=action,
+                 exports=[CalendarSearch(data, k=cfg.get("search", {}).get("k", 10))],
+                 guest_exposed=["calendar.check_availability"])

@@ -1,0 +1,6 @@
+# Calendar skill configuration
+ics_path: "data/calendar.ics"   # relative to the repository root
+search:
+  k: 10                         # page size
+work_hours: [8, 19]             # free slots are searched inside these hours
+min_free_minutes: 30
