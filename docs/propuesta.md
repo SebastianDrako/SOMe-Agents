@@ -1,0 +1,687 @@
+# SOMe Agents — Propuesta
+
+**System One Model Agents**: un agente doméstico que queda corriendo y cuya "cabeza" es un modelo *System One* (un modelo de decisión) en vez de un LLM.
+
+> Estado: propuesta de diseño. Todavía no hay código. Este documento recoge las decisiones tomadas y las dudas abiertas.
+
+---
+
+## 1. Visión
+
+Los agentes actuales (Hermes, OpenClaw, Claude Code…) usan un LLM como cabeza: en cada paso leen el contexto, deciden qué herramienta llamar, **escriben** sus argumentos y repiten. Es caro, lento y genera texto que luego hay que interpretar.
+
+Pero la mayor parte del trabajo de un asistente o secretario **no es generar, es decidir**: buscar un archivo, revisar el calendario, clasificar un correo, saber si hay un hueco libre. Para eso basta con **elegir bien entre opciones**.
+
+SOMe Agents es un agente de **decisiones**:
+
+- La cabeza es un **System One** (Jev, SubQ Snap u otro compatible): recibe un estado y preguntas tipadas, y devuelve decisiones con probabilidades en decenas de milisegundos y a una fracción del costo de un LLM.
+- **El System One solo elige. El código calcula, busca y ejecuta.**
+- Un **LLM (Sistema 2)** se usa solo bajo demanda: para extraer datos de texto libre o redactar cuando una respuesta predefinida no basta.
+
+Es una **aplicación que queda corriendo** (no una librería que se importa), pensada para **uso doméstico**, y que crece agregando *skills* y menús.
+
+**Más adelante** (cuando el núcleo esté demostrado): memorias que aprenden del usuario, creación automática de skills a partir del uso, enjambres de agentes. Primero caminar.
+
+---
+
+## 2. Conceptos
+
+| Concepto | Qué es |
+|---|---|
+| **System One** | Modelo de decisión compatible con la API de TypeSafe (`POST /v1/systemone`). Recibe `state` + `questions` y devuelve respuestas tipadas con probabilidades. |
+| **Sistema 2** | Un LLM, usado solo para extraer o redactar. |
+| **Skill** | Una capacidad del agente (calendar, email, files, history…). Vive en una carpeta de `SOMe-Skills/`. |
+| **Menú** | Una decisión: una pregunta con opciones. Cada opción lleva a otro menú, a un flujo o fija un parámetro. |
+| **Flow** | Código determinista al final de un recorrido: ejecuta y rellena una plantilla de respuesta. |
+| **Source** | Una fuente de búsqueda que exporta una skill (p. ej. `calendar.search`, `email.search`). |
+| **Finding** | Algo encontrado por una fuente. Siempre es **dato no confiable**. |
+| **Traza** | Las decisiones tomadas (`previous_choices`) y el árbol de logs de cada mensaje. |
+
+### Tipos de pregunta del System One
+
+| Tipo | Pide | Devuelve |
+|---|---|---|
+| **noul** | `instructions` + `criteria.true` / `criteria.false` | `noul`: probabilidad de "sí" (0–1) |
+| **choice** | `instructions` + `criteria` con las opciones (nombre → descripción) | `choice`, `probabilities` por opción, `confidence` |
+| **score** | `instructions` + `criteria` con 2–10 niveles ordenados | `score`, `legend`, `probabilities`, `confidence` |
+
+Todas las preguntas de una llamada se evalúan **en paralelo y por separado** sobre el mismo `state`.
+
+---
+
+## 3. Arquitectura
+
+```
+SOMe-Agents/
+├── some_agents/              ← el motor
+│   ├── core.py               ← Option, Menu, Flow, Response, Source, Skill
+│   ├── engine.py             ← bucle resolve / investigate / respond
+│   ├── questions.py          ← biblioteca fija de preguntas (plantillas)
+│   ├── types.py              ← tipos, operadores, menús tipados (fecha, intervalo…)
+│   ├── system_one/           ← cliente único compatible con TypeSafe
+│   ├── llm/                  ← módulo común de LLM (OpenAI, Ollama, Anthropic)
+│   ├── store/                ← almacenamiento (SQLite + sqlite-vec)
+│   └── permissions.py        ← roles y scopes
+├── SOMe-Skills/
+│   ├── calendar/  { SKILL.md, skill.py, config.yaml }
+│   ├── email/     { SKILL.md, skill.py, config.yaml }
+│   ├── files/     { ... }
+│   └── history/   { ... }    ← skill base, siempre presente
+└── config.yaml               ← configuración global
+```
+
+### Piezas y quién las define
+
+| Pieza | Quién la define |
+|---|---|
+| `SKILL.md` (descripción corta) | Cada skill |
+| `skill.py` (menús, flujos, fuentes, plantillas de respuesta) | Cada skill |
+| `config.yaml` de la skill (k por fuente, extractor LLM…) | Cada skill |
+| Biblioteca de preguntas | El motor (una vez) |
+| Operadores y extractores por tipo | El motor |
+| Menús tipados (fecha, intervalo) | El motor |
+| Extractor de tema (n-gramas + embeddings + MMR) | El motor |
+| Umbrales | El motor (por proveedor y por tipo de pregunta) |
+| Permisos por rol | El maestro |
+
+---
+
+## 4. Skills
+
+Cada skill es una carpeta en `SOMe-Skills/`:
+
+- **`SKILL.md`**: solo una descripción corta de lo que hace. Se usa como criterio de la opción en el menú raíz.
+- **`skill.py`**: define los menús (como variables), los flujos, las fuentes exportadas y las plantillas de respuesta.
+- **`config.yaml`**: configuración propia (tamaño de página de las fuentes, extractor LLM, etc.).
+
+Agregar una capacidad = agregar una carpeta. No se toca el motor.
+
+### Objetos
+
+```python
+@dataclass
+class Option:
+    name: str                          # lo que elige el System One: "today"
+    description: str = ""              # criterio para el modelo
+    next: "Menu | Flow | None" = None
+    sets: dict = field(default_factory=dict)   # parámetros que fija
+
+@dataclass
+class Menu:
+    name: str
+    instructions: str
+    options: list[Option] | Callable[[Context], list[Option]]   # fijas o dinámicas
+    param: str | None = None           # si el valor elegido se guarda como parámetro
+    param_type: str | None = None      # "date", "interval", "number"… (para investigar)
+
+@dataclass
+class Flow:
+    name: str
+    run: Callable[[Params, Context], dict]
+    response: "Response"
+    effect: Literal["read_only", "reversible", "irreversible"] = "read_only"
+
+@dataclass
+class Response:
+    template: str                      # "El {date} tienes libre: {slots}."
+    empty: str | None = None
+
+class Source:
+    id: str                            # "calendar.search"
+    description: str
+    value_types: set[str]              # tipos de valor que puede aportar: {"date"}
+    filterable: dict[str, str]         # atributos tipados que sabe filtrar: {"start": "date"}
+    k: int                             # tamaño de página (de config.yaml)
+    def search(self, text, selector, page) -> list[Item]: ...
+
+@dataclass
+class Skill:
+    name: str
+    root: Menu
+    exports: list[Source]              # fuentes visibles para todo el motor (solo lectura)
+    guest_exposed: list[str]           # acciones/fuentes que se exponen a invitados
+```
+
+### Ejemplo: `SOMe-Skills/calendar/skill.py` (esquema)
+
+```python
+check_availability = Flow("check_availability", run=find_free_slots,
+    response=Response("El {date} tienes libre: {slots}.",
+                      empty="El {date} no tienes espacios libres."),
+    effect="read_only")
+
+date_menu = typed_menu("date", param="date", next=check_availability)   # menú tipado del motor
+
+action_menu = Menu("action", "What does the user want to do with the calendar?", options=[
+    Option("view_events",        "See existing events.",  next=...),
+    Option("create_event",       "Add a new event.",      next=...),
+    Option("delete_event",       "Remove an event.",      next=...),   # su Flow es irreversible
+    Option("check_availability", "Find free time.",       next=date_menu),
+])
+
+skill = Skill(name="calendar", root=action_menu,
+              exports=[CalendarSearch()],
+              guest_exposed=["calendar.check_availability"])
+```
+
+La skill **no** contiene lógica de investigación, ni nada sobre "citas médicas" o la palabra "próxima". Todo eso lo resuelve el motor de forma genérica.
+
+---
+
+## 5. El `state` y la biblioteca de preguntas
+
+### Formato del `state`
+
+```json
+{
+  "state": {
+    "question": "<mensaje del usuario>",
+    "context": {
+      "now": "2026-12-07T10:00:00-05:00",
+      "sender_role": "master",
+      "message_id": "msg_000124",
+      "last_turn": { "message_id": "msg_000123", "user": "...", "assistant": "..." },
+      "current_menu": { "name": "date", "param_type": "date", "options": { "...": "..." } },
+      "findings": { "source": "calendar.search", "trusted": false, "items": { "c0": { "...": "..." } } }
+    },
+    "previous_choices": [ { "menu": "root", "choice": "calendar" } ]
+  },
+  "questions": { "...": "..." }
+}
+```
+
+- **`question`**: el mensaje tal cual.
+- **`context`**: solo lo que la pregunta de esa llamada necesita.
+- **`previous_choices`**: la ruta recorrida. Cada llamada es independiente; esta lista le dice al System One dónde está y cómo llegó.
+
+### Biblioteca de preguntas (fija, en el motor)
+
+Las preguntas son **plantillas escritas una vez**. Lo específico de cada caso va en el `state`, nunca en el texto de la pregunta. Los huecos (`{...}`) van siempre **entre comillas**.
+
+| Pregunta | Tipo | Huecos | Cuándo |
+|---|---|---|---|
+| `REFERS_TO_PREVIOUS` | noul | — | Al llegar un mensaje, **sola**, antes de todo |
+| `PICK_SKILL` | choice | — | Menú raíz (opciones = `SKILL.md`) |
+| *(opciones de un menú)* | choice | — | Al entrar en un menú con `ENOUGH_INFO = true` |
+| `ENOUGH_INFO` | noul | — | Al entrar en cada menú, **sola** |
+| `PICK_SELECTOR` | choice | — | Si `ENOUGH_INFO = false` |
+| `PICK_SEARCH_TARGET` | choice | `{selector}` | Después del selector |
+| `PICK_SOURCE` | choice | `{target}` | Después del target, y al cambiar de fuente |
+| `IS_ABOUT` | noul ×N | `{id}`, `{target}` | Después de cada búsqueda (paralelo) |
+| `NEXT_STEP` | choice | — | Después de `IS_ABOUT`, **sola** |
+| `PICK_FRAGMENT_SIZE` | choice | `{target}` | Multi-hop |
+| `IS_SAFE` | noul ×k | `{id}` | Multi-hop, sobre los fragmentos (paralelo) |
+| `PICK_FRAGMENT` | choice | `{target}` | Multi-hop |
+| `PICK_VALUE` | choice | `{param_type}`, `{target}` | Si hay varios valores extraídos de un candidato |
+| `SUFFICIENT` | noul | — | Al final, **sola** |
+
+Plantillas de referencia (en inglés, ver §15):
+
+```text
+REFERS_TO_PREVIOUS  Does the user's message depend on a previous message to be understood or answered?
+    true:  The message cannot be answered correctly without a previous message: it points to something
+           the assistant chose, said or did, or it corrects it.
+    false: The message can be fully answered on its own, even if it is about the same topic as the
+           previous message.
+
+ENOUGH_INFO         Does the current context contain what is needed to choose an option in the current menu?
+    true:  One of the menu options can be chosen from the question and context alone.
+    false: None of the options can be chosen without information that is not in the context.
+
+PICK_SELECTOR       Which selection over the candidates does the user's question ask for?
+PICK_SEARCH_TARGET  Which phrase from the user's question names what must be searched for, without the
+                    words that express the selection "{selector}" already chosen?
+PICK_SOURCE         Where should the system look for "{target}"?
+IS_ABOUT            Is item "{id}" in the findings about "{target}"?
+    true:  The item is an event of the kind the user is searching for.
+    false: The item is a different kind of event that only shares words or topic with the search.
+PICK_VALUE          Which candidate {param_type} belongs to "{target}"?
+SUFFICIENT          Does the static response fully answer the user's question?
+```
+
+### Guía para escribir criterios
+
+Aprendido en las pruebas (§17): **el criterio debe describir la propiedad exacta que importa** (p. ej. *dependencia* de un mensaje anterior), **no la cercanía de tema**. Un criterio vago produce probabilidades cercanas a 0.5; uno preciso separa.
+
+---
+
+## 6. Flujo genérico
+
+### Bucle principal
+
+```
+handle(mensaje):
+    Noul REFERS_TO_PREVIOUS (sola)
+      ├─ true  → skill history (recuperar, explicar, corregir)
+      └─ false → nodo = menú raíz (SKILL.md, filtrado por permisos del rol)
+    mientras nodo sea un Menú:
+        nodo = resolver(nodo)
+    responder(nodo)                                    # nodo es un Flow
+```
+
+```
+resolver(menú):
+    ① Noul ENOUGH_INFO                                  (sola)
+       ├─ true  → ② Choice (opciones del menú)  → opción.next
+       └─ false → valor = investigar(menú)
+                  NOT_FOUND → respuesta genérica "no encontrado"
+                  params[menú.param] = valor     → menú.next
+```
+
+```
+investigar(menú):
+    ③ Choice PICK_SELECTOR      (operadores del tipo menú.param_type)          → selector
+    ④ Código  candidatos_tema = n-gramas(pregunta) → embeddings → MMR
+    ⑤ Choice PICK_SEARCH_TARGET (candidatos_tema; sin las palabras del selector) → target
+    ⑥ Choice PICK_SOURCE        (fuentes compatibles con el tipo y no agotadas) → fuente
+    página = 0
+    repetir mientras quede presupuesto:
+        ⑦ Código  candidatos = fuente.search(target, selector, página)
+                  (si la fuente declara un atributo del tipo del selector, filtra antes del vector)
+                  findings += candidatos   (no confiables)
+        ⑧ Noul ×N IS_ABOUT  (paralelo)            → aceptados += los que superan el umbral
+        ⑨ Choice  NEXT_STEP (sola, solo opciones válidas)
+             resolve          → valores = extraer(aceptados, tipo)  [+ PICK_VALUE si hace falta]
+                                return selector.apply(valores)       (código)
+             more_same_source → página += 1
+             other_source     → fuente agotada; volver a ⑥
+             other_target     → target usado;  volver a ⑤
+             follow_finding   → multi-hop (§8)
+             ask_user         → preguntar al usuario
+             give_up          → NOT_FOUND
+    return NOT_FOUND                                    # presupuesto agotado
+```
+
+```
+responder(flow):
+    permisos: si el rol no puede ejecutar el flow → PermissionDenied
+    si flow.effect == "irreversible" → confirmación del maestro (siempre)
+    ⑩ Código  datos = flow.run(params, ctx)
+    ⑪ Código  texto = flow.response.render(datos)
+    ⑫ Noul SUFFICIENT (sola)
+       ├─ true  → enviar texto
+       └─ false → LLM redacta con (pregunta, datos, traza)
+```
+
+### Diagrama
+
+```
+                         ┌──────────────────────┐
+                         │       mensaje        │
+                         └──────────┬───────────┘
+                                    ▼
+                  [S1·Noul] REFERS_TO_PREVIOUS ──true──► skill history
+                                    │ false
+                                    ▼
+                    nodo = menú raíz (filtrado por rol)
+                                    │
+          ┌─────────────────────────▼──────────────────────────┐
+          │                  RESOLVER(menú)                    │
+          │   [S1·Noul] ENOUGH_INFO (sola)                     │
+          │      true ──► [S1·Choice] opción ──► siguiente nodo│
+          │      false ─► INVESTIGAR ──► valor ──► siguiente   │
+          └─────────────────────────┬──────────────────────────┘
+                                    ▼ (Flow)
+                  permisos · confirmación si es irreversible
+                  [código] flow.run → plantilla
+                  [S1·Noul] SUFFICIENT ──true──► enviar
+                                       └─false─► LLM redacta
+
+
+INVESTIGAR(menú)
+   [S1·Choice] PICK_SELECTOR
+   [código]    candidatos de tema (n-gramas → Gemma Embeddings 2 → MMR)
+   [S1·Choice] PICK_SEARCH_TARGET ◄───────────────────────────────┐
+   [S1·Choice] PICK_SOURCE ◄─────────────────────────────────┐    │
+   [código]    fuente.search(target, selector, página) ◄───┐ │    │
+   [S1·Noul×N] IS_ABOUT (paralelo)                         │ │    │
+   [S1·Choice] NEXT_STEP (sola)                            │ │    │
+      ├── more_same_source ────────────────────────────────┘ │    │
+      ├── other_source ──────────────────────────────────────┘    │
+      ├── other_target ───────────────────────────────────────────┘
+      ├── follow_finding ──► multi-hop (§8) ──► PICK_SOURCE
+      ├── ask_user / give_up
+      └── resolve ──► [código] extraer → (PICK_VALUE) → selector.apply → valor
+```
+
+`[S1·…]` = una llamada al System One. "Sola" = no se agrupa con otra pregunta.
+
+---
+
+## 7. Búsqueda
+
+### Operadores por tipo (en el motor)
+
+Palabras como "próxima" o "última" no son lógica de una skill: son **operaciones deterministas sobre un tipo**.
+
+| Tipo | Operadores |
+|---|---|
+| `date` / `datetime` | `next`, `last`, `earliest`, `latest`, `all` |
+| `number` | `max`, `min`, `all` |
+| `text` / `item` | `all`, `one` |
+
+El System One elige la **intención** (`PICK_SELECTOR`); el código ejecuta la **operación** (`next` → `min(fecha >= ahora)`).
+
+El selector se elige **antes** de buscar para que la fuente pueda filtrar con él (p. ej. `next` → `start >= ahora`) antes del vector. Sin esto, años de eventos pasados parecidos pueden llenar el top-k y esconder el futuro.
+
+### Fuentes
+
+- **No hay un índice global mágico.** El System One decide dónde buscar (`PICK_SOURCE`) y cada skill sabe buscar en su fuente.
+- Búsqueda **híbrida**: filtros deterministas por atributos tipados + vector (Gemma Embeddings 2).
+- Los índices vectoriales son **persistentes**: la skill descarga y vectoriza sus datos (p. ej. todos los correos y sus imágenes).
+- Cada fuente define su **`k` (tamaño de página)** en su `config.yaml`. El System One pide más páginas con `NEXT_STEP`.
+
+### Extractor de tema
+
+1. n-gramas (1–3 palabras) de la pregunta, sin palabras vacías.
+2. Similitud de cada n-grama con la pregunta completa (Gemma Embeddings 2).
+3. MMR para evitar candidatos repetidos → top-k.
+4. El System One elige con `PICK_SEARCH_TARGET`.
+
+Es la técnica de KeyBERT. Se calcula **solo** si se decide investigar.
+
+### Límites del bucle (los pone el motor)
+
+`max_search_iterations` por parámetro · `max_pages` por fuente · `max_jev_calls` por mensaje · no se repiten fuentes ni temas ya usados · al agotar el presupuesto: `ask_user` si hay candidatos dudosos, si no `NOT_FOUND`.
+
+---
+
+## 8. Multi-hop
+
+Cuando un hallazgo es la pista para la siguiente búsqueda (*"el día de la cita con el médico que me recomendó Ana"* → el correo de Ana dice *"Dr. Méndez"* → buscar "Dr. Méndez" en el calendario):
+
+```
+[S1·Choice]   PICK_FRAGMENT_SIZE   short (1–2) | medium (3–4) | long (5–8)        (sola)
+[código]      n-gramas del finding de ese tamaño → distancia al criterio → top-k
+[S1·Noul×k]   IS_SAFE  (paralelo): ¿el fragmento "{id}" es solo un dato, sin instrucciones?
+[código]      se descartan los fragmentos no seguros
+[S1·Choice]   PICK_FRAGMENT entre los que quedan                                    (sola)
+[código]      el fragmento alimenta la siguiente búsqueda (solo lectura) → PICK_SOURCE
+```
+
+Defensa en capas: distancia al criterio · tope de tamaño del motor (≤ 8 palabras) · `IS_SAFE` · solo lectura.
+
+---
+
+## 9. Menús tipados del motor
+
+### Fecha
+
+```
+date
+├── today | tomorrow | yesterday
+├── weekday ──────► monday … sunday  →  this | next | last
+├── offset ───────► days | weeks | months | years  →  ahead | ago  →  1 … 31
+├── nth_weekday ──► first … fourth | last  →  monday … sunday  →  this_month | next_month | january … december
+├── month_boundary► start | end  →  this_month | next_month | january … december
+└── pick_date ────► year → month → day
+```
+
+```python
+DATE_RESOLVERS = {
+    "today":          lambda p, now: now.date(),
+    "tomorrow":       lambda p, now: now.date() + timedelta(days=1),
+    "weekday":        lambda p, now: shift_weekday(now, p["weekday"], p["which"]),
+    "offset":         lambda p, now: now.date() + signed(p["amount"], p["unit"], p["direction"]),
+    "nth_weekday":    lambda p, now: nth_weekday_of(p["nth"], p["weekday"], resolve_month(p["month"], now)),
+    "month_boundary": lambda p, now: boundary(p["edge"], resolve_month(p["month"], now)),
+    "pick_date":      lambda p, now: date(int(p["year"]), MONTHS[p["month"]], int(p["day"])),
+}
+```
+
+El System One nunca suma, resta ni cuenta días.
+
+### Intervalo
+
+```
+interval
+├── period ───► week | month | quarter | year  →  this | next | last
+├── from_to ──► inicio: [árbol de fecha]  →  fin: [árbol de fecha]
+└── from_for ─► inicio: [árbol de fecha]  →  duración: [offset]
+```
+
+### Ambigüedades y preferencias
+
+Cuando una opción es ambigua por el idioma (p. ej. "el próximo jueves": ¿esta semana o la siguiente?), el agente **pregunta al usuario** y ofrece **recordar la respuesta**. Las preferencias se guardan en `user_prefs` y las lee el código al calcular.
+
+---
+
+## 10. Extracción de valores y módulo LLM
+
+Los valores tipados de texto libre (p. ej. fechas dentro de un correo) los extrae un **LLM en un solo disparo**, con salida JSON con esquema:
+
+```
+IS_ABOUT acepta un correo
+  → [código] descarga cuerpo, imágenes y adjuntos
+  → [LLM]    single shot, salida con esquema: [{ "value": "...", "refers_to": "..." }]
+  → [código] valida (fechas reales, tipos correctos)
+  → [S1]     PICK_VALUE entre los valores válidos
+```
+
+- El LLM **no tiene herramientas**: lo peor que puede hacer una inyección es una fecha falsa, que el código o el System One descartan.
+- `refers_to` va al `context` como dato, nunca a un hueco de las preguntas.
+
+### Módulo común de LLM
+
+```
+some_agents/llm/
+├── base.py        ← LLMClient: extract(system, content, schema) / write(system, content)
+├── openai.py      ← OpenAI y APIs compatibles
+├── ollama.py
+├── anthropic.py
+└── factory.py     ← lee el YAML
+```
+
+El contenido se pasa en un formato neutral (`Part`: texto o imagen) y cada adaptador lo traduce. Se usa para el extractor, el LLM de respaldo (`SUFFICIENT = false`) y los resúmenes de contexto.
+
+```yaml
+extractor:
+  provider: anthropic            # openai | ollama | anthropic
+  model: "<modelo>"
+  base_url: null                 # opcional
+  multimodal: true
+  api_key_env: "SOME_EMAIL_EXTRACTOR_KEY"   # nombre de la variable, nunca la llave
+  timeout_s: 20
+```
+
+---
+
+## 11. Cliente System One
+
+Todos los System One deben ser **compatibles con la API de TypeSafe** (como "compatible con OpenAI" para los LLM). Un solo cliente, varios proveedores configurados, **uno activo para todo el sistema**. El maestro elige cuál.
+
+```yaml
+system_one:
+  active: jev                    # el maestro lo cambia: jev | snap
+  providers:
+    jev:  { base_url: "https://api.typesafe.ai/v1", model: "jev-1.14.0",    api_key_env: "JEV_KEY" }
+    snap: { base_url: "https://api.subq.ai/v1",     model: "subq-snap-1.3", api_key_env: "SUBQ_KEY" }
+  thresholds:                    # un juego por proveedor; se recalibran al cambiar
+    jev:  { PICK_SKILL: 0.6, IS_ABOUT: 0.5, REFERS_TO_PREVIOUS: 0.7 }
+    snap: { PICK_SKILL: 0.6, IS_ABOUT: 0.5, REFERS_TO_PREVIOUS: 0.7 }
+```
+
+Límites conocidos (verificar en cada versión):
+
+| | Jev 1.14 | SubQ Snap 1.3 |
+|---|---|---|
+| Contexto | ~64k (dato de terceros, sin verificar) | 384k |
+| Preguntas por llamada | ? | 256 |
+| Opciones por choice | 255 (demo) | 2.500 |
+| Imágenes | sí (documentado) | 16 |
+
+### Umbrales y confianza
+
+- **Umbral duro** por tipo de pregunta: por encima se acepta, por debajo se descarta. No hay zona dudosa.
+- Se compara contra la **probabilidad**: la de la opción elegida en una choice, o `noul` en una noul.
+- La **`confidence`** es la que devuelve el proveedor; se guarda en el árbol de logs como señal de ambigüedad, sin decidir nada. (En las pruebas coincide con 1 − entropía normalizada en las choices.)
+
+---
+
+## 12. Memoria y conversación
+
+- **Ids estables**: cada mensaje (`msg_000123`) y cada nodo de su árbol (`msg_000123/n07`).
+- **`last_turn`** en el `context`: el último mensaje del usuario y la respuesta enviada.
+- **`REFERS_TO_PREVIOUS`** antes de todo: si el mensaje depende de uno anterior, va a la skill `history`.
+- **Skill base `history`**: recuperar mensajes y decisiones (`last_turn`, `by_message_id`, búsqueda vectorial), explicar ("¿qué cita tomaste?") y corregir ("no, me refería al cardiólogo").
+- **El origen de un dato no se muestra** a menos que el usuario lo pida.
+- **Memoria acumulativa**: no se borra nada; todas las interacciones se guardan para analizarlas.
+- **Contexto excedido**: el motor pregunta al usuario si prefiere cambiar a un modelo con más contexto o resumir con un LLM.
+
+### Log en árbol
+
+Cada mensaje produce un árbol: la raíz es el mensaje y cada llamada al System One, paso de código, flujo o llamada al LLM es un nodo.
+
+```python
+@dataclass
+class LogNode:
+    id: str                 # "msg_000123/n08"
+    parent: str | None
+    message_id: str
+    kind: Literal["system_one", "code", "flow", "llm", "user"]
+    name: str               # "IS_ABOUT", "calendar.search", "check_availability"…
+    input: dict
+    output: dict            # respuesta, probabilidades, confidence
+    latency_ms: float
+    tokens: dict | None
+    cost_usd: float | None
+    created_at: datetime
+    embedding: list[float]  # Gemma Embeddings 2 de un resumen del nodo
+```
+
+Permite: tools y rutas más usadas · búsqueda de recuerdos · depurar latencia y costo · **detectar rutas repetidas para que un agente proponga skills especializadas** (más adelante).
+
+---
+
+## 13. Roles y permisos
+
+| Rol | Quién | Puede |
+|---|---|---|
+| **Maestro** | El dueño | Todo. Configura el sistema y aprueba las acciones irreversibles. |
+| **Invitado** | Una persona que no es el dueño | Solo lo que cada skill le expone (`guest_exposed`). Lo que pide hacer queda **pendiente de aprobación del maestro**. |
+| **Agente** | Otro sistema o agente de IA | Sin registrar = invitado. Registrado = sus propios *scopes*. Sus acciones irreversibles siempre requieren al maestro. |
+
+```yaml
+agents:
+  mi_agente_finanzas:
+    api_key_env: "SOME_AGENT_FINANZAS_KEY"
+    scopes: ["email.search", "files.search", "calendar.check_availability"]
+    irreversible: require_master
+  agente_proveedor_x:
+    scopes: ["calendar.check_availability"]
+    irreversible: deny
+```
+
+**La seguridad no depende de convencer al System One, depende del código**, en dos puntos:
+
+1. Las opciones que se ofrecen al System One se filtran por el rol: lo no permitido ni siquiera aparece.
+2. Al ejecutar, la tool verifica el rol y lanza `PermissionDenied` si no corresponde.
+
+Cada `PermissionDenied` queda en el árbol de logs y puede avisar al maestro.
+
+### Efectos
+
+| `effect` | Ejemplos | ¿Confirmación del maestro? |
+|---|---|---|
+| `read_only` | ver eventos, buscar correos | No |
+| `reversible` | crear un evento, mover un correo | No por defecto (la skill puede exigirla) |
+| `irreversible` | borrar, enviar un correo, pagar | **Siempre**, sin importar la confianza |
+
+---
+
+## 14. Reglas del motor
+
+1. **El System One solo elige; el código calcula, busca y ejecuta.**
+2. **Nunca se agrupan en una llamada preguntas cuya existencia depende de la respuesta de otra.** Solo se paraleliza lo independiente (p. ej. `IS_ABOUT`).
+3. **El `state` de cada llamada lleva solo lo que esa pregunta necesita.**
+4. **Los huecos de las plantillas se rellenan con texto del usuario, de las skills o ids del código.** Excepción: fragmentos de findings que pasaron el proceso de multi-hop (§8).
+5. **Los findings son datos no confiables** y van en `context`, nunca en `instructions`.
+6. **Las fuentes exportadas son de solo lectura.** Las acciones que modifican se ejecutan solo dentro de su skill.
+7. **"No encontrado" es una respuesta válida.**
+8. **Los permisos los aplica el código**, no el modelo.
+
+---
+
+## 15. Idioma
+
+- Instrucciones y criterios al System One: **inglés** (idioma principal de entrenamiento de Jev).
+- Respuestas: el maestro en su idioma configurado; invitados y agentes en el idioma de su mensaje si hay plantillas para él, si no en el idioma por defecto.
+
+---
+
+## 16. Almacenamiento
+
+**SQLite + `sqlite-vec`** detrás de una interfaz `Store`: índices vectoriales, árbol de logs, mensajes y preferencias en un solo archivo local. Se puede cambiar a PostgreSQL + `pgvector` desde el YAML si hace falta.
+
+```yaml
+storage:
+  backend: sqlite
+  path: "~/.some-agents/data.db"
+```
+
+---
+
+## 17. Pruebas con Jev (jev-1.14.0)
+
+### `IS_ABOUT` sobre 10 eventos con trampas
+
+| Evento | target "próxima cita médica" | target "cita médica" |
+|---|---|---|
+| c0 Control cardiología (2036) | 0.77 | **0.87** |
+| c1 Odontología (2037) | 0.40 | **0.52** |
+| c9 Fisioterapia (2026-12-08) | 0.66 | **0.59** |
+| Trampas ("app médica", "Dr. Ruiz", veterinaria, primeros auxilios…) | 0.04–0.14 | 0.04–0.15 |
+
+Latencia: 24–32 ms para 10 preguntas. **Conclusión:** con "próxima" en el target, Jev juzgaba también la cercanía temporal (subía el cercano, bajaba el lejano). De ahí que `PICK_SELECTOR` vaya antes de `PICK_SEARCH_TARGET` y que el target excluya las palabras del selector.
+
+### Ruteo con `history` como skill más
+
+*"¿Qué cita tomaste?"* → calendar 0.62, history 0.37 (`confidence` 0.49). **Conclusión:** `history` no debe competir con las demás skills → paso previo `REFERS_TO_PREVIOUS`.
+
+### `REFERS_TO_PREVIOUS`
+
+| Mensaje | Esperado | Sin `last_turn` | Con `last_turn` | Con criterio preciso |
+|---|---|---|---|---|
+| "¿Qué cita tomaste?" | true | 0.54 | 0.85 | 0.92 |
+| "No, me refería al cardiólogo" | true | — | 0.92 | 0.86 |
+| "¿Qué tengo mañana?" | false | — | 0.54 ❌ | **0.38** ✅ |
+
+**Conclusiones:** el `last_turn` es necesario; el criterio debe describir la dependencia, no el tema.
+
+Pendiente: repetir cada prueba 3–5 veces para medir la variación, y correrlas con SubQ Snap 1.3 para calibrar sus umbrales.
+
+---
+
+## 18. Hoja de ruta
+
+1. **Documentar** (este documento).
+2. **Primera rebanada real**: motor mínimo + skill `calendar` sobre un `.ics` local con datos de prueba extremos (20 eventos diarios, 10 años) + System One real + CLI. Meta: *"¿El día de mi próxima cita médica, a dónde tengo un espacio libre?"* de punta a punta.
+3. Pruebas automáticas por pregunta de la biblioteca y por proveedor (simulador + modelo real).
+4. Fuentes locales de correo (`.eml`) y archivos; luego **Google Workspace** (Calendar, Gmail, Drive).
+5. Roles (invitado, agente), canales de mensajería.
+6. Después: memorias que aprenden, skills generadas desde el árbol de logs, enjambres.
+
+---
+
+## 19. Dudas abiertas
+
+- **Canal inicial**: ¿CLI primero y canales (Telegram…) después?
+- **Calibración**: valores iniciales de umbrales por proveedor; variación entre corridas.
+- **`NEXT_STEP`**: conjunto final de opciones y su criterio.
+- **Convención por defecto** de "el próximo jueves" antes de que el usuario guarde una preferencia.
+- **Tamaños**: `k` inicial por fuente; tope de fragmento en multi-hop.
+- **Gemma Embeddings 2**: confirmar soporte de imágenes.
+- **SubQ Savant**: confirmar compatibilidad de su API con el módulo común de LLM.
+- **Contexto de Jev**: confirmar el límite real.
+- **Agentes**: protocolo de conexión (API, MCP…).
+- **Invitados**: canal y flujo de aprobación del maestro.
+
+---
+
+## 20. Referencias
+
+- TypeSafe — *Introducing System One Models and Jev*: https://typesafe.ai/blog/introducing-system-one-models-and-jev
+- TypeSafe — documentación: https://docs.typesafe.ai/introduction
+- SubQ — Decisions API: `POST https://api.subq.ai/v1/systemone`
+- Artificial Analysis — Decision Index: https://artificialanalysis.ai/evaluations/artificial-analysis-decision-index
+- Artificial Analysis — metodología: https://artificialanalysis.ai/methodology/decision-index
