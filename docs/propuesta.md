@@ -648,7 +648,30 @@ Latencia: 24–32 ms para 10 preguntas. **Conclusión:** con "próxima" en el ta
 
 **Conclusiones:** el `last_turn` es necesario; el criterio debe describir la dependencia, no el tema.
 
-Pendiente: repetir cada prueba 3–5 veces para medir la variación, y correrlas con SubQ Snap 1.3 para calibrar sus umbrales.
+Pendiente: repetir cada prueba de Jev 3–5 veces para medir su variación.
+
+## 17b. Las mismas pruebas con SubQ Snap 1.3 (3 corridas cada una)
+
+Las tres corridas dieron **valores idénticos**: Snap 1.3 fue determinista con la misma entrada.
+
+| Prueba | Jev 1.14 | Snap 1.3 |
+|---|---|---|
+| `REFERS_TO_PREVIOUS` "¿Qué cita tomaste?" (true) | 0.92 | **0.97** |
+| `REFERS_TO_PREVIOUS` "No, me refería al cardiólogo" (true) | 0.86 | **0.99** |
+| `REFERS_TO_PREVIOUS` "¿Qué tengo mañana?" (false) | 0.38 | **0.00** |
+| Ruteo "¿Qué cita tomaste?" sin `last_turn` | calendar 0.62 ❌ | **history 0.99** ✅ |
+
+`IS_ABOUT` (target "próxima cita médica" / "cita médica"):
+
+| Evento | Jev | Snap |
+|---|---|---|
+| c0 Control cardiología | 0.77 / 0.87 | **0.99 / 0.98** |
+| c1 Odontología | 0.40 / 0.52 | **0.96 / 0.88** |
+| c9 Fisioterapia | 0.66 / 0.59 | **0.87 / 0.89** |
+| c5 Examen de laboratorio | 0.14 / 0.15 | 0.37 / 0.31 |
+| Trampas | 0.04–0.14 | 0.00–0.05 |
+
+**Conclusiones:** Snap 1.3 separa con mucho más margen y no mostró el sesgo temporal de "próxima". Latencia medida desde un contenedor en la nube, ida y vuelta (no comparable con `evaluation_time_ms` de Jev, que es tiempo en servidor): 200–340 ms por llamada.
 
 ---
 
