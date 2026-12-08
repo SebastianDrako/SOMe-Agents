@@ -725,7 +725,15 @@ Bugs y debilidades que encontraron, ya corregidos:
 4. La descripción de la skill era estrecha ("¿Qué hice ayer?" no le sonaba a calendario).
 5. Si la acción pedida no existía ("borra mi calendario"), el System One elegía la menos mala: **todo menú de una skill incluye ahora `none`**.
 
-Pendiente en el código: LLM de respaldo, pregunta y preferencia para "el próximo jueves", corrección de decisiones previas, `ask_user`, multi-hop, roles invitado/agente completos, más skills.
+### Sistema 2: SubQ Savant como redactor
+
+- Módulo común de LLM implementado (`some_agents/llm/`): adaptadores **OpenAI y compatibles** (probado con SubQ Savant 1.4), **Ollama** y **Anthropic** (SDK oficial, dependencia opcional; con modelos que lo admiten activa el respaldo del servidor ante rechazos).
+- El redactor (`some_agents/writer.py`) solo entra cuando `SUFFICIENT` dice que la plantilla no basta. Recibe la pregunta, la fecha actual, la respuesta estática, los datos del flujo y el evento del que salió el valor, marcados como no confiables. Si falla, se envía la respuesta estática.
+- Nueva acción de la skill: `find_event` ("¿cuándo es/fue X?").
+- Aprendizaje: **las opciones de un menú no deben solaparse**. Al agregar `find_event`, "ver los eventos de un día" y "averiguar cuándo es un evento" se repartieron la probabilidad; y una descripción demasiado estrecha ("ver todo lo de un día") dejó fuera "¿cuántas reuniones tengo mañana?". Cada descripción debe nombrar el tipo de pregunta que cubre.
+- Evaluación: **37/37** con Snap 1.3 + Savant 1.4.
+
+Pendiente en el código: pregunta y preferencia para "el próximo jueves", corrección de decisiones previas, `ask_user`, multi-hop, roles invitado/agente completos, más skills.
 
 ## 19. Dudas abiertas
 

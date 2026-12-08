@@ -21,6 +21,8 @@ from some_agents.embeddings import CachedEmbedder, GemmaEmbedder  # noqa: E402
 from some_agents.engine import Engine  # noqa: E402
 from some_agents.store import Store  # noqa: E402
 from some_agents.system_one import TypeSafeClient  # noqa: E402
+from some_agents.llm import make_llm  # noqa: E402
+from some_agents.writer import make_writer  # noqa: E402
 
 
 def resolved_date(store: Store, mid: str) -> str | None:
@@ -58,6 +60,8 @@ def main() -> None:
     cache = Store(ROOT / cfg["storage"]["path"])
     embedder = CachedEmbedder(GemmaEmbedder(), cache)
     skills = load_skills(ROOT / "SOMe-Skills", embedder)
+    writer_cfg = cfg.get("llm", {}).get("writer")
+    llm_write = make_writer(make_llm(writer_cfg)) if writer_cfg else None
     events = next(s for s in skills if s.name == "calendar").exports[0].data.events
 
     spec = yaml.safe_load(Path(a.cases).read_text(encoding="utf-8"))
@@ -70,7 +74,7 @@ def main() -> None:
             continue
         store = Store(":memory:")
         engine = Engine(client, embedder, store, skills, thresholds=s1cfg.get("thresholds", {}).get(s1cfg["active"]),
-                        limits=cfg.get("limits"))
+                        limits=cfg.get("limits"), llm_write=llm_write)
         ok, notes, calls, ms = True, [], 0, 0.0
         for turn in case["turns"]:
             t0 = time.perf_counter()
@@ -78,6 +82,9 @@ def main() -> None:
             ms += (time.perf_counter() - t0) * 1000
             mid = store.last_message()["message_id"]
             calls += sum(1 for n in store.nodes(mid) if n["kind"] == "system_one")
+            llm_calls = sum(1 for n in store.nodes(mid) if n["kind"] == "llm")
+            if llm_calls:
+                notes.append("✍ LLM")
             got = resolved_date(store, mid)
             exp = turn.get("date")
             if "next_title" in turn:

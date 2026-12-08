@@ -60,6 +60,13 @@ cases:
   - id: next_first_aid
     turns: [{ text: "¿Qué más tengo el día de la clase de primeros auxilios?", next_title: "Clase de primeros auxilios" }]
 
+  - id: when_last_checkup
+    turns: [{ text: "¿Cuándo fue mi último control médico?", date: "2026-10-15", reply_contains: "15 de octubre" }]
+  - id: when_next_cardiologist
+    turns: [{ text: "¿Cuándo es mi próxima cita con el cardiólogo?", date: "2036-03-14", reply_contains: "2036" }]
+  - id: count_with_writer
+    turns: [{ text: "¿Cuántas reuniones de equipo tengo mañana?", date: "2026-12-08", reply_contains: "2" }]
+
   # --- things that do not exist ----------------------------------------------------
   - id: not_found_trip
     turns: [{ text: "¿Qué tengo el día de mi próximo viaje a Japón?", reply_starts: "No encontré" }]

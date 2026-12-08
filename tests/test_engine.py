@@ -325,3 +325,29 @@ def test_every_skill_menu_offers_none(setup):
     assert reply == "No puedo hacer eso."
     assert "none" in s1.calls[-1]["questions"]["menu"]["criteria"]
     assert not any(n["kind"] == "flow" for n in store.nodes("msg_000001"))
+
+
+def test_writer_only_when_template_is_not_sufficient_and_failures_fall_back(setup):
+    emb, store, skill = setup
+    payloads = []
+
+    def writer(q, data):
+        payloads.append(data)
+        return "Tu control de cardiología es el 14 de marzo de 2036 a las 09:00."
+
+    script = {**BASE, "next_step": "resolve", "sufficient": 0.9}
+    about = lambda f: 0.95 if "cardiología" in f["title"] else 0.0  # noqa: E731
+    eng = Engine(ScriptedSystemOne(script, about), emb, store, [skill], llm_write=writer)
+    eng.handle("¿Mi próxima cita médica?", now=NOW)
+    assert payloads == []  # sufficient → no LLM
+
+    script["sufficient"] = 0.1
+    reply = eng.handle("¿Mi próxima cita médica?", now=NOW)
+    assert reply.startswith("Tu control de cardiología")
+    assert payloads[0]["resolved_from"]["date"]["title"] == "Control cardiología – Dr. Méndez"
+
+    def broken(q, data):
+        raise RuntimeError("down")
+
+    eng = Engine(ScriptedSystemOne(script, about), emb, store, [skill], llm_write=broken)
+    assert eng.handle("¿Mi próxima cita médica?", now=NOW).startswith("El 14 de marzo de 2036 tienes libre")

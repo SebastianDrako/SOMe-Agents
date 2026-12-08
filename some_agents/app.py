@@ -10,7 +10,9 @@ import yaml
 
 from .embeddings import CachedEmbedder, GemmaEmbedder, HashEmbedder
 from .engine import Engine
+from .llm import make_llm
 from .store import Store
+from .writer import make_writer
 from .system_one import TypeSafeClient
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -48,4 +50,7 @@ def build_engine(cfg: dict, **engine_kwargs) -> Engine:
 
     skills = load_skills(ROOT / "SOMe-Skills", embedder)
     thresholds = s1cfg.get("thresholds", {}).get(active, {})
+    writer_cfg = cfg.get("llm", {}).get("writer")
+    if writer_cfg and "llm_write" not in engine_kwargs:
+        engine_kwargs["llm_write"] = make_writer(make_llm(writer_cfg))
     return Engine(client, embedder, store, skills, thresholds=thresholds, limits=cfg.get("limits"), **engine_kwargs)

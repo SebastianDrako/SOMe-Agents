@@ -11,6 +11,7 @@ Primera versión de punta a punta:
 
 - Motor genérico (`some_agents/engine.py`): menús, menús tipados (fechas), investigación en fuentes, `NEXT_STEP`, respuesta con revisión `SUFFICIENT`.
 - Skill `calendar` sobre un archivo `.ics` local, con búsqueda híbrida (filtro temporal + EmbeddingGemma 2).
+- Redactor (Sistema 2) con SubQ Savant cuando la plantilla no basta; módulo común de LLM (OpenAI y compatibles, Ollama, Anthropic).
 - Memoria mínima: `REFERS_TO_PREVIOUS` + explicación del mensaje anterior.
 - Log en árbol en SQLite.
 - CLI.
@@ -24,7 +25,8 @@ pip install -r requirements.txt
 # Datos de prueba: 20 eventos diarios, 2 años atrás y 10 adelante (~88.000 eventos)
 python scripts/generate_calendar.py
 
-# Llave del System One activo (ver config.yaml): SUBQ_API_KEY o JEV_API_KEY
+# Llaves (ver config.yaml): SUBQ_API_KEY (Snap y Savant) o JEV_API_KEY.
+# Para el proveedor anthropic: pip install anthropic
 export SUBQ_API_KEY=...
 
 python -m some_agents --debug --now 2026-12-07T10:00

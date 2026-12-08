@@ -152,22 +152,35 @@ def make_flows(data: CalendarData, cfg: dict):
         lines = [f"{e['dtstart']:%H:%M} {e.get('summary', '')}" for e in evs]
         return {"date": fmt_date_es(d), "count": len(evs), "events": "; ".join(lines)}
 
+    def find_event(params: dict, ctx: Context) -> dict:
+        item = params.get("date__item")
+        if item is None:  # the user gave the date directly: show that day
+            return {**list_events(params, ctx), "found": False}
+        start = datetime.fromisoformat(item.fields["start"])
+        return {"found": True, "title": item.fields["title"], "date": fmt_date_es(start.date()),
+                "time": f"{start:%H:%M}", "location": item.fields.get("location") or ""}
+
+    find = Flow("find_event", run=find_event, effect="read_only", response=Response(
+        "«{title}» es el {date} a las {time}.",
+        empty="El {date} tienes {count} eventos: {events}.", empty_when="found"))
     check = Flow("check_availability", run=free_slots, effect="read_only", response=Response(
         "El {date} tienes libre: {slots}.",
         empty="El {date} no tienes espacios libres entre las {start} y las {end}.", empty_when="has_slots"))
     view = Flow("view_events", run=list_events, effect="read_only", response=Response(
         "El {date} tienes {count} eventos: {events}.", empty="El {date} no tienes eventos.", empty_when="count"))
-    return check, view
+    return check, view, find
 
 
 # --- skill --------------------------------------------------------------------
 
 def build(cfg: dict, embedder, root_dir: Path) -> Skill:
     data = CalendarData(root_dir / cfg["ics_path"], embedder)
-    check, view = make_flows(data, cfg)
+    check, view, find = make_flows(data, cfg)
     action = Menu("action", "What does the user want to do with the calendar?", options=[
-        Option("view_events", "See the events of a day.", next=TypedMenu("date", "date", next=view)),
-        Option("check_availability", "Find free time on a day.", next=TypedMenu("date", "date", next=check)),
+        Option("view_events", "Questions about the events of one day: list them, count them or check what the user has, had or will have that day.", next=TypedMenu("date", "date", next=view)),
+        Option("check_availability", "Find the free time on one day.", next=TypedMenu("date", "date", next=check)),
+        Option("find_event", "Find the date and time of one specific event the user names (when is or was it).",
+               next=TypedMenu("date", "date", next=find)),
     ])
     description = (root_dir / "SOMe-Skills" / "calendar" / "SKILL.md").read_text(encoding="utf-8").strip()
     return Skill(name="calendar", description=description, root=action,

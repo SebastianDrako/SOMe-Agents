@@ -15,6 +15,15 @@ system_one:
     jev:  { REFERS_TO_PREVIOUS: 0.7, PICK_SKILL: 0.6, IS_ABOUT: 0.5 }
     snap: { REFERS_TO_PREVIOUS: 0.7, PICK_SKILL: 0.6, IS_ABOUT: 0.5 }
 
+llm:                                 # System 2, only when a decision model is not enough
+  writer:                            # rewrites the answer when SUFFICIENT says the template falls short
+    provider: openai                 # openai (and compatible) | ollama | anthropic
+    base_url: "https://api.subq.ai/v1"
+    model: "subq-savant-1.4"
+    api_key_env: "SUBQ_API_KEY"
+    max_tokens: 2048
+    timeout_s: 60
+
 embeddings:
   backend: gemma                     # gemma | hash (hash: offline tests only)
   variant: model_quantized

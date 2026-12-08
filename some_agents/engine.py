@@ -325,8 +325,18 @@ class Engine:
 
         ans = self._ask_one(run, "SUFFICIENT", Q.SUFFICIENT(), self._state(run, response=text))
         if ans.probability < self.thr["SUFFICIENT"] and self.llm_write:
-            text = self.llm_write(run.question, {"data": data, "static_response": text})
-            self._log(run, "llm", "write", {}, {"text": text})
+            payload = {"now": run.ctx.now.isoformat(timespec="minutes"), "static_response": text, "flow_data": data,
+                       "resolved_from": {k[: -len("__item")]: v.fields for k, v in run.params.items()
+                                         if k.endswith("__item") and v is not None}}
+            try:
+                t0 = datetime.now()
+                written = self.llm_write(run.question, payload)
+                ms = (datetime.now() - t0).total_seconds() * 1000
+                if written:
+                    text = written
+                self._log(run, "llm", "write", {"payload": payload}, {"text": written}, ms)
+            except Exception as e:  # the static answer is always a valid fallback
+                self._log(run, "llm", "write_failed", {}, {"error": str(e)})
         return text
 
     # ------------------------------------------------------------------ history (minimal)
