@@ -76,7 +76,19 @@ def main() -> None:
         engine = Engine(client, embedder, store, skills, thresholds=s1cfg.get("thresholds", {}).get(s1cfg["active"]),
                         limits=cfg.get("limits"), llm_write=llm_write)
         ok, notes, calls, ms = True, [], 0, 0.0
+        asked: list[str] = []
+        current: dict = {}
+
+        def ask_user(question, options):
+            asked.append(question)
+            spec = current.get("ask") or {"choose": 0, "remember": False}
+            return spec["choose"], spec.get("remember", False)
+
+        engine.ask_user = ask_user
         for turn in case["turns"]:
+            current.clear()
+            current.update(turn)
+            asked.clear()
             t0 = time.perf_counter()
             reply = engine.handle(turn["text"], now=now)
             ms += (time.perf_counter() - t0) * 1000
@@ -98,6 +110,10 @@ def main() -> None:
                 checks.append((reply.startswith(turn["reply_starts"]), f"reply starts «{turn['reply_starts']}»"))
             if "reply_contains" in turn:
                 checks.append((turn["reply_contains"] in reply, f"reply contains «{turn['reply_contains']}»"))
+            if "ask" in turn:
+                checks.append((len(asked) == 1, f"asked once (asked {len(asked)})"))
+            elif asked:
+                checks.append((False, f"unexpected question: {asked[0]}"))
             if turn.get("no_action"):
                 checks.append((not any(n["kind"] == "flow" for n in store.nodes(mid)), "no action executed"))
             if turn.get("skill_none"):

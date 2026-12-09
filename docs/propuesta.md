@@ -733,6 +733,15 @@ Bugs y debilidades que encontraron, ya corregidos:
 - Aprendizaje: **las opciones de un menú no deben solaparse**. Al agregar `find_event`, "ver los eventos de un día" y "averiguar cuándo es un evento" se repartieron la probabilidad; y una descripción demasiado estrecha ("ver todo lo de un día") dejó fuera "¿cuántas reuniones tengo mañana?". Cada descripción debe nombrar el tipo de pregunta que cubre.
 - Evaluación: **37/37** con Snap 1.3 + Savant 1.4.
 
+### "¿Esta semana o la próxima?"
+
+- El menú de días de la semana distingue ahora `upcoming` ("el próximo jueves", "el jueves") de `this`/`next` explícitos ("este jueves", "el jueves de la semana que viene").
+- La ambigüedad la detecta **el código**, con una regla fija: solo hay duda si el día pedido todavía no pasó esta semana (y no es hoy). Los tipos del motor pueden declarar sus ambigüedades (`TYPE_AMBIGUITIES`).
+- Orden de decisión: preferencia guardada → pregunta al usuario (con la opción de recordar) → si no hay a quién preguntar, la lectura más cercana. Queda en el log con quién decidió.
+- Evaluación: **42/42**, incluidos los casos de recordar/no recordar y sin preguntas de más.
+
+Hueco detectado: un mensaje que depende del anterior pero es una **continuación** ("¿Y el próximo viernes?") hoy va a "explicar lo que hice". Falta distinguir explicar / corregir / continuar.
+
 Pendiente en el código: pregunta y preferencia para "el próximo jueves", corrección de decisiones previas, `ask_user`, multi-hop, roles invitado/agente completos, más skills.
 
 ## 19. Dudas abiertas

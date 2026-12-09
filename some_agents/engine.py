@@ -12,7 +12,7 @@ from .embeddings import Embedder
 from .store import Store
 from .system_one import Answer, SystemOne
 from .topics import topic_candidates
-from .types import SELECTORS, TYPE_TREES, apply_selector, fmt_date_es
+from .types import SELECTORS, TYPE_AMBIGUITIES, TYPE_TREES, apply_selector, fmt_date_es
 
 DEFAULT_THRESHOLDS = {
     "REFERS_TO_PREVIOUS": 0.7,
@@ -58,7 +58,8 @@ class Engine:
                  thresholds: dict | None = None, limits: dict | None = None,
                  on_node: Callable[[dict], None] | None = None,
                  confirm: Callable[[str], bool] | None = None,
-                 llm_write: Callable[[str, dict], str] | None = None):
+                 llm_write: Callable[[str, dict], str] | None = None,
+                 ask_user: Callable[[str, list[str]], tuple[int, bool]] | None = None):
         self.s1 = system_one
         self.embedder = embedder
         self.store = store
@@ -68,6 +69,7 @@ class Engine:
         self.on_node = on_node
         self.confirm = confirm or (lambda _msg: False)
         self.llm_write = llm_write
+        self.ask_user = ask_user  # (question, option labels) -> (chosen index, remember?)
 
     # ------------------------------------------------------------------ public
     def handle(self, text: str, role: str = "master", now: datetime | None = None) -> str:
@@ -181,6 +183,7 @@ class Engine:
             node = tree
             while isinstance(node, Menu):
                 node = self._resolve_menu(run, node, param_store=tp)
+            self._settle_ambiguity(run, tm.param_type, tp)
             try:
                 value = resolver(tp, run.ctx)
             except ValueError:
@@ -193,6 +196,28 @@ class Engine:
             run.params[f"{tm.param}__item"] = item
         self._record(run, tm.param, str(value))
         return tm.next
+
+    def _settle_ambiguity(self, run: Run, param_type: str, tp: dict) -> None:
+        detect = TYPE_AMBIGUITIES.get(param_type)
+        amb = detect(tp, run.ctx) if detect else None
+        if amb is None:
+            return
+        values = [v for v, _ in amb.options]
+        saved = run.ctx.prefs.get(amb.pref_key)
+        if saved in values:
+            choice, how = saved, "preference"
+        elif self.ask_user:
+            idx, remember = self.ask_user(amb.question, [label for _, label in amb.options])
+            choice, how = values[idx], "user"
+            if remember:
+                self.store.set_pref(amb.pref_key, choice)
+                run.ctx.prefs[amb.pref_key] = choice
+        else:
+            choice, how = values[0], "default"  # nobody to ask: the nearest reading
+        tp[amb.param] = choice
+        self._log(run, "code", "ambiguity", {"key": amb.pref_key, "options": values},
+                  {"choice": choice, "decided_by": how})
+        self._record(run, "ambiguity", choice)
 
     # ------------------------------------------------------------------ investigation
     def _sources_for(self, run: Run, value_type: str) -> dict[str, Source]:

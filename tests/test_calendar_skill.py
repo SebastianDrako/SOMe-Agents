@@ -207,3 +207,35 @@ def test_impossible_dates(year, month, day):
 def test_overnight_event_from_previous_day_blocks_morning(tmp_path):
     r = slots(make(tmp_path, [("Turno de noche", "20261207T230000", "20261208T093000")]), date(2026, 12, 8))
     assert r["slots"] == "09:30–19:00"
+
+
+# --- "el próximo jueves" ----------------------------------------------------------
+
+from some_agents.types import date_ambiguity  # noqa: E402
+
+WED = datetime(2026, 12, 9, 10, 0)   # Wednesday
+THU = datetime(2026, 12, 10, 10, 0)  # Thursday
+
+
+@pytest.mark.parametrize("now,weekday,ambiguous,resolved", [
+    (WED, "thursday", True, None),            # tomorrow or next week: ask
+    (WED, "friday", True, None),
+    (WED, "tuesday", False, date(2026, 12, 15)),   # this week's already passed: only next week's
+    (WED, "wednesday", False, date(2026, 12, 16)),  # today is not "upcoming"
+    (THU, "thursday", False, date(2026, 12, 17)),
+    (datetime(2026, 12, 13), "monday", False, date(2026, 12, 14)),  # Sunday → tomorrow is next week
+])
+def test_upcoming_weekday_ambiguity_rule(now, weekday, ambiguous, resolved):
+    p = {"kind": "weekday", "weekday": weekday, "which": "upcoming"}
+    amb = date_ambiguity(p, ctx(now))
+    assert (amb is not None) == ambiguous
+    if ambiguous:
+        assert [v for v, _ in amb.options] == ["this", "next"]
+        assert "esta semana" in amb.options[0][1] and "la próxima" in amb.options[1][1]
+    else:
+        assert resolve_date(p, ctx(now)) == resolved
+
+
+@pytest.mark.parametrize("which", ["this", "next", "last"])
+def test_explicit_week_is_never_ambiguous(which):
+    assert date_ambiguity({"kind": "weekday", "weekday": "thursday", "which": which}, ctx(WED)) is None

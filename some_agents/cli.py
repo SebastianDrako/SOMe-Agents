@@ -50,6 +50,20 @@ def main(argv: list[str] | None = None) -> None:
                           confirm=lambda msg: input(f"{YELLOW}{msg} [s/N] {RESET}").strip().lower() == "s")
     now = datetime.fromisoformat(args.now).astimezone() if args.now else None
 
+    def ask_user(question: str, options: list[str]) -> tuple[int, bool]:
+        print(f"{YELLOW}{question}{RESET}")
+        for i, label in enumerate(options, 1):
+            print(f"  [{i}] {label}")
+        while True:
+            raw = input("> ").strip()
+            if raw.isdigit() and 1 <= int(raw) <= len(options):
+                break
+            print(f"  Escribe un número del 1 al {len(options)}.")
+        remember = input(f"{DIM}¿Lo recuerdo para la próxima vez? [s/N] {RESET}").strip().lower() == "s"
+        return int(raw) - 1, remember
+
+    engine.ask_user = ask_user
+
     def send(text: str) -> None:
         reply = engine.handle(text, role=args.role, now=now)
         print(f"{CYAN}{reply}{RESET}")

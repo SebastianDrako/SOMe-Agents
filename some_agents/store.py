@@ -70,6 +70,10 @@ class Store:
     def prefs(self) -> dict:
         return {k: json.loads(v) for k, v in self.db.execute("SELECT key, value FROM prefs")}
 
+    def set_pref(self, key: str, value) -> None:
+        self.db.execute("INSERT OR REPLACE INTO prefs VALUES (?, ?)", (key, _json(value)))
+        self.db.commit()
+
     # --- embedding cache --------------------------------------------------
     def get_embeddings(self, model: str, kind: str, texts: list[str]) -> dict[str, np.ndarray]:
         out = {}

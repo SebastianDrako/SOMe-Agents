@@ -8,6 +8,8 @@
 #   reply_starts:    the reply starts with this text
 #   reply_contains:  the reply contains this text
 #   skill_none:      the request is out of scope (no skill chosen)
+#   ask:             the agent must ask the user once; {choose: index, remember: bool} is the answer.
+#                    Without it, any question from the agent fails the case.
 #   no_action:       no flow was executed (nothing was shown or done)
 now: "2026-12-07T10:00:00"
 
@@ -35,6 +37,20 @@ cases:
     turns: [{ text: "¿Qué tengo el viernes de la semana que viene?", date: "2026-12-18" }]
   - id: last_monday
     turns: [{ text: "¿Qué tuve el lunes de la semana pasada?", date: "2026-11-30" }]
+  - id: upcoming_thursday_this_week
+    turns: [{ text: "¿Tengo algo libre el próximo jueves?", ask: { choose: 0 }, date: "2026-12-10" }]
+  - id: upcoming_thursday_next_week
+    turns: [{ text: "¿Tengo algo libre el próximo jueves?", ask: { choose: 1 }, date: "2026-12-17" }]
+  - id: upcoming_remembered
+    turns:
+      - { text: "¿Qué tengo el próximo viernes?", ask: { choose: 1, remember: true }, date: "2026-12-18" }
+      - { text: "¿Tengo huecos el próximo jueves?", date: "2026-12-17" }
+  - id: upcoming_not_remembered
+    turns:
+      - { text: "¿Qué tengo el próximo viernes?", ask: { choose: 1 }, date: "2026-12-18" }
+      - { text: "¿Tengo huecos el próximo jueves?", ask: { choose: 0 }, date: "2026-12-10" }
+  - id: upcoming_monday_unambiguous
+    turns: [{ text: "¿Qué tengo el próximo lunes?", date: "2026-12-14" }]
   - id: english
     turns: [{ text: "Do I have any free time tomorrow?", date: "2026-12-08" }]
   - id: typos

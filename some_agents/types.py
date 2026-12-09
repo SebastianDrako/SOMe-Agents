@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import calendar
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
 from .core import Context, Menu, Option, Selector
@@ -55,9 +56,10 @@ MONTHS = ["january", "february", "march", "april", "may", "june", "july", "augus
 def date_tree() -> Menu:
     """The engine's menu tree for a single date. Leaves have next=None; params go to the resolver."""
     which = Menu("which", "Which one of those weekdays?", param="which", options=[
-        Option("this", "The one in the current week."),
-        Option("next", "The one in the following week."),
-        Option("last", "The one in the previous week."),
+        Option("upcoming", "The next one to come, without saying which week (e.g. 'el próximo jueves', 'el jueves')."),
+        Option("this", "The one in the current week, said explicitly (e.g. 'este jueves', 'el jueves de esta semana')."),
+        Option("next", "The one in the following week, said explicitly (e.g. 'el jueves de la semana que viene')."),
+        Option("last", "The one in the previous week (e.g. 'el jueves pasado')."),
     ])
     weekday = Menu("weekday", "Which day of the week?", param="weekday",
                    options=[Option(d, next=which) for d in WEEKDAYS])
@@ -101,7 +103,10 @@ def resolve_date(p: dict, ctx: Context) -> date:
         return today - timedelta(days=1)
     if kind == "weekday":
         monday = today - timedelta(days=today.weekday())
-        week = {"this": 0, "next": 1, "last": -1}[p["which"]]
+        which = p["which"]
+        if which == "upcoming":  # unambiguous cases only; see date_ambiguity()
+            which = "this" if WEEKDAYS.index(p["weekday"]) > today.weekday() else "next"
+        week = {"this": 0, "next": 1, "last": -1}[which]
         return monday + timedelta(weeks=week, days=WEEKDAYS.index(p["weekday"]))
     if kind == "offset":
         n = int(p["amount"]) * (1 if p["direction"] == "ahead" else -1)
@@ -118,11 +123,43 @@ def resolve_date(p: dict, ctx: Context) -> date:
     raise ValueError(f"unknown date kind {kind}")
 
 
+@dataclass
+class Ambiguity:
+    """A reading the language leaves open. The code detects it; the user decides (or a saved preference)."""
+
+    pref_key: str
+    question: str
+    options: list[tuple[str, str]]  # (value written into the tree params, label for the user)
+    param: str
+
+
+def date_ambiguity(p: dict, ctx: Context) -> Ambiguity | None:
+    """'el próximo jueves' said on a day before Thursday: this week's or next week's Thursday?"""
+    if p.get("kind") != "weekday" or p.get("which") != "upcoming":
+        return None
+    today = ctx.now.date()
+    wd = WEEKDAYS.index(p["weekday"])
+    if wd <= today.weekday():  # this week's has passed (or is today): only next week's is "upcoming"
+        return None
+    this_week = resolve_date({**p, "which": "this"}, ctx)
+    next_week = resolve_date({**p, "which": "next"}, ctx)
+    name = DIAS[wd]
+    return Ambiguity(
+        pref_key="date.upcoming_weekday",
+        question=f"¿Te refieres al {name} {this_week.day} o al {name} {next_week.day}?",
+        options=[("this", f"{name} {fmt_date_es(this_week)} (esta semana)"),
+                 ("next", f"{name} {fmt_date_es(next_week)} (la próxima)")],
+        param="which",
+    )
+
+
 TYPE_TREES = {"date": (date_tree, resolve_date)}
+TYPE_AMBIGUITIES = {"date": date_ambiguity}
 
 
 # --- formatting (Spanish) -------------------------------------------------------
 
+DIAS = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
 MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre",
          "octubre", "noviembre", "diciembre"]
 

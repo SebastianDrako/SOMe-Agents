@@ -351,3 +351,52 @@ def test_writer_only_when_template_is_not_sufficient_and_failures_fall_back(setu
 
     eng = Engine(ScriptedSystemOne(script, about), emb, store, [skill], llm_write=broken)
     assert eng.handle("¿Mi próxima cita médica?", now=NOW).startswith("El 14 de marzo de 2036 tienes libre")
+
+
+WED = datetime(2026, 12, 9, 10, 0)
+
+
+def _weekday_script(which):
+    path = {"action": "view_events", "date": "weekday", "weekday": "thursday", "which": which}
+    return {**BASE, "enough_info": 1.0, "menu": lambda st, q: path[st["context"]["current_menu"]["name"]]}
+
+
+def test_ambiguous_weekday_asks_and_remembers(setup):
+    emb, store, skill = setup
+    asked = []
+
+    def ask_user(question, options):
+        asked.append((question, options))
+        return 1, True  # next week, remember
+
+    eng = Engine(ScriptedSystemOne(_weekday_script("upcoming")), emb, store, [skill], ask_user=ask_user)
+    assert eng.handle("¿Qué tengo el próximo jueves?", now=WED).startswith("El 17 de diciembre")
+    assert asked[0][0] == "¿Te refieres al jueves 10 o al jueves 17?"
+    assert store.prefs() == {"date.upcoming_weekday": "next"}
+
+    assert eng.handle("¿Qué tengo el próximo jueves?", now=WED).startswith("El 17 de diciembre")
+    assert len(asked) == 1  # the saved preference answered the second time
+
+
+def test_ambiguous_weekday_without_remember_asks_again(setup):
+    emb, store, skill = setup
+    asked = []
+    eng = Engine(ScriptedSystemOne(_weekday_script("upcoming")), emb, store, [skill],
+                 ask_user=lambda q, o: (asked.append(q), (0, False))[1])
+    assert eng.handle("¿Qué tengo el próximo jueves?", now=WED).startswith("El 10 de diciembre")
+    eng.handle("¿Qué tengo el próximo jueves?", now=WED)
+    assert len(asked) == 2 and store.prefs() == {}
+
+
+def test_explicit_week_does_not_ask(setup):
+    emb, store, skill = setup
+    eng = Engine(ScriptedSystemOne(_weekday_script("next")), emb, store, [skill],
+                 ask_user=lambda q, o: pytest.fail("should not ask"))
+    assert eng.handle("¿Qué tengo el jueves de la semana que viene?", now=WED).startswith("El 17 de diciembre")
+
+
+def test_nobody_to_ask_takes_the_nearest(setup):
+    emb, store, skill = setup
+    eng = Engine(ScriptedSystemOne(_weekday_script("upcoming")), emb, store, [skill])
+    assert eng.handle("¿Qué tengo el próximo jueves?", now=WED).startswith("El 10 de diciembre")
+    assert any(n["name"] == "ambiguity" and n["output"]["decided_by"] == "default" for n in store.nodes("msg_000001"))
