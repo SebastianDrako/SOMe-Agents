@@ -13,7 +13,7 @@ system_one:
       api_key_env: "SUBQ_API_KEY"
   thresholds:                          # one set per provider (see some_agents/engine.py for defaults)
     jev:  { REFERS_TO_PREVIOUS: 0.7, PICK_SKILL: 0.6, IS_ABOUT: 0.5 }
-    snap: { REFERS_TO_PREVIOUS: 0.7, PICK_SKILL: 0.6, IS_ABOUT: 0.5 }
+    snap: { REFERS_TO_PREVIOUS: 0.5, PICK_SKILL: 0.6, IS_ABOUT: 0.5 }   # Snap separates with a wide margin (see docs §17b)
 
 llm:                                 # System 2, only when a decision model is not enough
   writer:                            # rewrites the answer when SUFFICIENT says the template falls short

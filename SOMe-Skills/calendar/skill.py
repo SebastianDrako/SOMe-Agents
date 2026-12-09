@@ -39,15 +39,37 @@ def parse_ics(path: Path) -> list[dict]:
 
 
 class CalendarData:
+    """The .ics file in memory. Reloads itself when the file changes (another app, a sync…)."""
+
     def __init__(self, ics_path: Path, embedder):
+        self.path = Path(ics_path)
         self.embedder = embedder
-        self.events = sorted(parse_ics(ics_path), key=lambda e: e["dtstart"])
+        self._stamp = None
+        self.refresh()
+
+    def _file_stamp(self) -> str:
+        st = self.path.stat()
+        return f"{st.st_mtime_ns}:{st.st_size}"
+
+    def refresh(self) -> None:
+        stamp = self._file_stamp()
+        if stamp == self._stamp:
+            return
+        self.events = sorted(parse_ics(self.path), key=lambda e: e["dtstart"])
+        self.by_uid = {e["uid"]: e for e in self.events if e.get("uid")}
         self.starts = np.array([e["dtstart"] for e in self.events], dtype="datetime64[m]")
         texts = [self._text(e) for e in self.events]
         self.unique_texts = list(dict.fromkeys(texts))
         index = {t: i for i, t in enumerate(self.unique_texts)}
-        self.text_idx = np.array([index[t] for t in texts])
-        self.text_vecs = embedder.embed(self.unique_texts, "document")
+        self.text_idx = np.array([index[t] for t in texts], dtype=int)
+        self.text_vecs = (self.embedder.embed(self.unique_texts, "document") if self.unique_texts
+                          else np.zeros((0, getattr(self.embedder, "dim", 1)), np.float32))
+        self._stamp = stamp
+
+    @property
+    def version(self) -> str:
+        self.refresh()
+        return self._stamp
 
     @staticmethod
     def _text(e: dict) -> str:
@@ -56,11 +78,13 @@ class CalendarData:
 
     def events_overlapping(self, lo: datetime, hi: datetime) -> list[dict]:
         """Events that overlap [lo, hi), including ones that started the day before."""
+        self.refresh()
         j = int(np.searchsorted(self.starts, np.datetime64(hi, "m")))
         i = int(np.searchsorted(self.starts, np.datetime64(lo, "m") - np.timedelta64(2, "D")))
         return [e for e in self.events[i:j] if e.get("dtend", e["dtstart"]) > lo]
 
     def on_day(self, d: date) -> list[dict]:
+        self.refresh()
         lo = np.datetime64(datetime(d.year, d.month, d.day), "m")
         hi = lo + np.timedelta64(1, "D")
         i, j = np.searchsorted(self.starts, lo), np.searchsorted(self.starts, hi)
@@ -79,7 +103,22 @@ class CalendarSearch(Source):
         self.data = data
         self.k = k
 
+    def version(self) -> str:
+        return self.data.version
+
+    @staticmethod
+    def _item(e: dict) -> Item:
+        fields = {"title": e.get("summary"), "start": e["dtstart"].isoformat(timespec="minutes"),
+                  "location": e.get("location", "")}
+        return Item(id="", fields=fields, values={"date": e["dtstart"]}, source_id=e.get("uid", ""))
+
+    def get(self, source_id: str) -> Item | None:
+        self.data.refresh()
+        e = self.data.by_uid.get(source_id)
+        return self._item(e) if e else None
+
     def search(self, text: str, selector: Selector | None, page: int, ctx: Context):
+        self.data.refresh()
         d = self.data
         now = np.datetime64(ctx.now.replace(tzinfo=None), "m")
         mask = np.ones(len(d.events), bool)
@@ -106,13 +145,11 @@ class CalendarSearch(Source):
         chunk = ranked[page * self.k:(page + 1) * self.k]
         items = []
         for t in chunk:
-            e = d.events[reps[t]]
-            fields = {"title": e.get("summary"), "start": e["dtstart"].isoformat(timespec="minutes"),
-                      "location": e.get("location", "")}
+            it = self._item(d.events[reps[t]])
             if counts[t] > 1:
-                fields["similar_events"] = counts[t]
-            items.append(Item(id="", fields=fields, values={"date": e["dtstart"]},
-                              score=float(text_scores[t]), group_size=counts[t]))
+                it.fields["similar_events"] = counts[t]
+            it.score, it.group_size = float(text_scores[t]), counts[t]
+            items.append(it)
         return items, (page + 1) * self.k < len(ranked)
 
 

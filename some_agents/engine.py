@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from datetime import datetime
+from dataclasses import dataclass, field, replace
+from datetime import date, datetime
 from typing import Callable
 
 from . import questions as Q
@@ -24,9 +24,22 @@ DEFAULT_THRESHOLDS = {
     "PICK_SOURCE": 0.3,
     "IS_ABOUT": 0.5,
     "SUFFICIENT": 0.5,
+    "FOLLOW_UP": 0.5,
+    "CHANGES_DECISION": 0.5,
+    "ANCHOR": 0.5,
+    "WHICH_DECISION": 0.5,
 }
 
-DEFAULT_LIMITS = {"max_calls": 40, "max_search_iterations": 6, "max_pages": 3, "topic_candidates": 6}
+DEFAULT_LIMITS = {"max_calls": 40, "max_search_iterations": 6, "max_pages": 3, "topic_candidates": 6,
+                  "reuse_ttl_minutes": 30}
+
+
+def _dump_value(v) -> dict:
+    return {"value": v.isoformat(), "value_kind": "datetime" if isinstance(v, datetime) else "date"}
+
+
+def _load_value(d: dict):
+    return datetime.fromisoformat(d["value"]) if d.get("value_kind") == "datetime" else date.fromisoformat(d["value"])
 
 
 class Reply(Exception):
@@ -51,6 +64,17 @@ class Run:
     params: dict = field(default_factory=dict)
     node_seq: int = 0
     calls: int = 0
+    skill: str | None = None
+    trace: list[dict] = field(default_factory=list)      # structured decisions of this message
+    # follow-ups: an edit of the previous message's trace
+    mode: str = "new"                                    # new | continue | correct
+    previous: dict | None = None                         # previous user message and answer (context)
+    plan: dict = field(default_factory=dict)             # decision key -> previous decision to reuse
+    prev_by_key: dict = field(default_factory=dict)
+    exclude_options: dict = field(default_factory=dict)  # decision key -> option names not to offer
+    exclude_items: set = field(default_factory=set)      # (source id, item source_id) not to accept
+    ambiguity_override: dict = field(default_factory=dict)
+    stale: set = field(default_factory=set)              # keys whose previous value no longer exists
 
 
 class Engine:
@@ -86,6 +110,8 @@ class Engine:
             reply = r.text
         except PermissionDenied:
             reply = "No tengo permiso para hacer eso."
+        self._log(run, "code", "trace", {"mode": run.mode},
+                  {"question": run.question, "now": run.ctx.now.isoformat(), "decisions": run.trace})
         self._log(run, "code", "reply", {}, {"text": reply})
         self.store.save_message(mid, role, text, reply)
         return reply
@@ -103,6 +129,8 @@ class Engine:
 
     def _state(self, run: Run, **context) -> dict:
         ctx = {"now": run.ctx.now.isoformat(timespec="minutes"), "sender_role": run.ctx.sender_role}
+        if run.previous:
+            ctx["previous"] = run.previous
         ctx.update({k: v for k, v in context.items() if v is not None})
         return {"question": run.question, "context": ctx, "previous_choices": list(run.choices)}
 
@@ -119,9 +147,22 @@ class Engine:
     def _ask_one(self, run: Run, name: str, question: dict, state: dict) -> Answer:
         return self._ask(run, name, {name.lower(): question}, state)[name.lower()]
 
-    def _record(self, run: Run, menu: str, choice, p: float | None = None) -> None:
+    def _record(self, run: Run, menu: str, choice, reused: bool = False) -> None:
         entry = {"menu": menu, "choice": choice}
+        if reused:
+            entry["reused"] = True
         run.choices.append(entry)
+
+    def _decide(self, run: Run, dec: dict) -> None:
+        dec["id"] = f"d{len(run.trace) + 1}"
+        run.trace.append(dec)
+
+    def _reusable_choice(self, run: Run, key: str, names) -> str | None:
+        dec = run.plan.get(key)
+        if dec and dec.get("chosen") in names:
+            self._log(run, "code", "reuse", {"key": key}, {"choice": dec["chosen"]})
+            return dec["chosen"]
+        return None
 
     # ------------------------------------------------------------------ main loop
     def _run(self, run: Run) -> str:
@@ -129,16 +170,34 @@ class Engine:
             ans = self._ask_one(run, "REFERS_TO_PREVIOUS", Q.REFERS_TO_PREVIOUS(),
                                 self._state(run, message_id=run.ctx.message_id, last_turn=run.ctx.last_turn))
             if ans.probability >= self.thr["REFERS_TO_PREVIOUS"]:
-                return self._explain_previous(run)
+                prev = self._previous_trace(run)
+                lt = run.ctx.last_turn
+                kind = self._ask_one(run, "FOLLOW_UP", Q.FOLLOW_UP(),
+                                     self._state(run, previous={"user": lt["user"], "assistant": lt["assistant"]}))
+                self._record(run, "follow_up", kind.choice)
+                if kind.choice == "explain":
+                    return self._explain_previous(run, prev)
+                run.previous = {"user": lt["user"], "assistant": lt["assistant"]}
+                if kind.choice == "continue":
+                    self._plan_continue(run, prev)
+                else:
+                    self._plan_correct(run, prev)
 
         skills = {n: s for n, s in self.skills.items() if self._skill_allowed(s, run.ctx.sender_role)}
-        options = {n: s.description for n, s in skills.items()}
-        options["none"] = "The request is not about any of these skills."
-        ans = self._ask_one(run, "PICK_SKILL", Q.PICK_SKILL(options), self._state(run))
-        if ans.choice == "none" or ans.probability < self.thr["PICK_SKILL"]:
-            raise Reply("No sé ayudarte con eso todavía.")
-        self._record(run, "root", ans.choice)
-        node = skills[ans.choice].root
+        options = {n: s.description for n, s in skills.items()
+                   if n not in run.exclude_options.get("root", set())}
+        choice = self._reusable_choice(run, "root", options)
+        if choice is None:
+            options["none"] = "The request is not about any of these skills."
+            ans = self._ask_one(run, "PICK_SKILL", Q.PICK_SKILL(options), self._state(run))
+            if ans.choice == "none" or ans.probability < self.thr["PICK_SKILL"]:
+                raise Reply("No sé ayudarte con eso todavía.")
+            choice = ans.choice
+        run.skill = choice
+        self._record(run, "root", choice, reused=choice == run.plan.get("root", {}).get("chosen"))
+        self._decide(run, {"key": "root", "kind": "menu", "question": "Which skill handles the request?",
+                           "chosen": choice, "options": {n: d for n, d in options.items() if n != "none"}})
+        node = skills[choice].root
 
         while isinstance(node, (Menu, TypedMenu)):
             node = self._resolve_typed(run, node) if isinstance(node, TypedMenu) else self._resolve_menu(run, node)
@@ -151,19 +210,29 @@ class Engine:
 
     # ------------------------------------------------------------------ menus
     def _resolve_menu(self, run: Run, menu: Menu, param_store: dict | None = None):
-        opts = {o.name: o for o in menu.resolve_options(run.ctx)}
-        crit = {n: o.description for n, o in opts.items()}
         skill_menu = param_store is None  # engine trees (dates…) are only entered when ENOUGH_INFO is true
+        key = f"{run.skill}/{menu.name}"
+        opts = {o.name: o for o in menu.resolve_options(run.ctx)}
         if skill_menu:
-            crit["none"] = "What the user asks for is not among these options."
-        ans = self._ask_one(run, "MENU", Q.MENU(menu.instructions, crit),
-                            self._state(run, current_menu={"name": menu.name}))
-        if ans.choice == "none":
-            raise Reply("No puedo hacer eso.")
-        if ans.probability < self.thr["MENU"]:
-            raise Reply("No estoy seguro de qué quieres hacer. ¿Puedes reformularlo?")
-        opt = opts[ans.choice]
-        self._record(run, menu.name, opt.name)
+            opts = {n: o for n, o in opts.items() if n not in run.exclude_options.get(key, set())}
+        crit = {n: o.description for n, o in opts.items()}
+        reused = self._reusable_choice(run, key, opts) if skill_menu else None
+        if reused:
+            opt = opts[reused]
+        else:
+            if skill_menu:
+                crit["none"] = "What the user asks for is not among these options."
+            ans = self._ask_one(run, "MENU", Q.MENU(menu.instructions, crit),
+                                self._state(run, current_menu={"name": menu.name}))
+            if ans.choice == "none":
+                raise Reply("No puedo hacer eso.")
+            if ans.probability < self.thr["MENU"]:
+                raise Reply("No estoy seguro de qué quieres hacer. ¿Puedes reformularlo?")
+            opt = opts[ans.choice]
+        self._record(run, menu.name, opt.name, reused=bool(reused))
+        if skill_menu:
+            self._decide(run, {"key": key, "kind": "menu", "question": menu.instructions, "chosen": opt.name,
+                               "options": {n: d for n, d in crit.items() if n != "none"}})
         target = run.params if param_store is None else param_store
         if menu.param:
             target[menu.param] = opt.name
@@ -171,10 +240,38 @@ class Engine:
         return opt.next
 
     def _resolve_typed(self, run: Run, tm: TypedMenu):
+        key = f"{run.skill}/typed:{tm.param}"
+        base = {"key": key, "kind": "typed", "question": f"Which {tm.param_type}?", "type": tm.param_type,
+                "param": tm.param}
+
+        if key in run.plan:  # a follow-up keeps this value: revalidate it against the source first
+            restored = self._revalidate(run, run.plan[key])
+            if restored is not None:
+                value, item, dec = restored
+                run.params[tm.param] = value
+                run.params[f"{tm.param}__item"] = item
+                self._log(run, "code", "reused_value", {"key": key}, {"value": value})
+                self._record(run, tm.param, str(value), reused=True)
+                self._decide(run, {**dec, "id": None})
+                return tm.next
+
         tree_fn, resolver = TYPE_TREES[tm.param_type]
+        ctx, anchored_to = run.ctx, None
+        prev = run.prev_by_key.get(key)
+        if run.mode == "continue" and prev and prev.get("value") and key not in run.stale:
+            a = self._ask_one(run, "ANCHOR", Q.ANCHOR(), self._state(
+                run, current_menu={"name": tm.param, "param_type": tm.param_type}, previous_value=prev["value"]))
+            if a.choice == "relative_to_previous" and a.probability >= self.thr["ANCHOR"]:
+                ref = _load_value(prev)
+                ref_dt = ref if isinstance(ref, datetime) else datetime.combine(ref, run.ctx.now.timetz())
+                ctx, anchored_to = replace(run.ctx, now=ref_dt), prev["value"]
+            self._record(run, "anchor", a.choice)
+
         tree = tree_fn()
         current = {"name": tm.param, "param_type": tm.param_type,
-                   "options": {o.name: o.description for o in tree.resolve_options(run.ctx)}}
+                   "options": {o.name: o.description for o in tree.resolve_options(ctx)}}
+        if anchored_to:
+            current["reference_value"] = anchored_to  # "today/tomorrow…" are read from this value
         ans = self._ask_one(run, "ENOUGH_INFO", Q.ENOUGH_INFO(), self._state(run, current_menu=current))
         enough = ans.probability >= self.thr["ENOUGH_INFO"]
         self._record(run, "enough_info", enough)
@@ -183,28 +280,71 @@ class Engine:
             node = tree
             while isinstance(node, Menu):
                 node = self._resolve_menu(run, node, param_store=tp)
-            self._settle_ambiguity(run, tm.param_type, tp)
+            amb = self._settle_ambiguity(run, tm.param_type, tp, key, ctx)
             try:
-                value = resolver(tp, run.ctx)
+                value = resolver(tp, ctx)
             except ValueError:
                 raise Reply("Esa fecha no existe.")
-            self._log(run, "code", "resolve_value", {"tree_params": tp}, {"value": value})
+            self._log(run, "code", "resolve_value", {"tree_params": tp, "anchored_to": anchored_to}, {"value": value})
             run.params[tm.param] = value
+            self._decide(run, {**base, **_dump_value(value), "how": "tree", "tree_params": tp,
+                               "ambiguity": amb, "anchored_to": anchored_to})
         else:
-            value, item = self._investigate(run, tm)
+            value, item, source, target = self._investigate(run, tm)
             run.params[tm.param] = value
             run.params[f"{tm.param}__item"] = item
+            self._decide(run, {**base, **_dump_value(value), "how": "search", "searched_for": target,
+                               "source": source.id, "source_id": item.source_id, "source_version": source.version(),
+                               "item_fields": item.fields})
         self._record(run, tm.param, str(value))
         return tm.next
 
-    def _settle_ambiguity(self, run: Run, param_type: str, tp: dict) -> None:
+    def _source_by_id(self, source_id: str) -> Source | None:
+        for s in self.skills.values():
+            for src in s.exports:
+                if src.id == source_id:
+                    return src
+        return None
+
+    def _revalidate(self, run: Run, dec: dict):
+        """Reuse a previous value only if its source still says the same. Returns (value, item, decision) or None."""
+        value = _load_value(dec)
+        if dec.get("how") != "search":
+            return value, None, dict(dec)
+        src = self._source_by_id(dec["source"])
+        if src is None:
+            return None
+        if src.version() == dec.get("source_version"):
+            item = Item(id="", fields=dec["item_fields"], values={dec["type"]: value}, source_id=dec["source_id"])
+            return value, item, dict(dec)
+        item = src.get(dec["source_id"])
+        if item is None or dec["type"] not in item.values:
+            run.stale.add(dec["key"])
+            self._log(run, "code", "stale_value", {"key": dec["key"]}, {"reason": "deleted"})
+            return None
+        new = item.values[dec["type"]]
+        self._log(run, "code", "stale_value", {"key": dec["key"]},
+                  {"reason": "refreshed", "old": dec["value"], "new": new})
+        return new, item, {**dec, **_dump_value(new), "item_fields": item.fields, "source_version": src.version()}
+
+    def _settle_ambiguity(self, run: Run, param_type: str, tp: dict, key: str, ctx: Context) -> dict | None:
         detect = TYPE_AMBIGUITIES.get(param_type)
-        amb = detect(tp, run.ctx) if detect else None
+        amb = detect(tp, ctx) if detect else None
         if amb is None:
-            return
+            return None
         values = [v for v, _ in amb.options]
         saved = run.ctx.prefs.get(amb.pref_key)
-        if saved in values:
+        override = run.ambiguity_override.get(key)
+        if override in values:  # a correction of this very reading
+            choice, how = override, "correction"
+            if saved is not None and saved != override and self.ask_user:
+                idx, _ = self.ask_user("Tenías guardada la otra opción como preferencia. ¿La cambio?",
+                                       ["Sí, cámbiala", "No, solo esta vez"])
+                if idx == 0:
+                    self.store.set_pref(amb.pref_key, override)
+                    run.ctx.prefs[amb.pref_key] = override
+                    how = "correction+preference"
+        elif saved in values:
             choice, how = saved, "preference"
         elif self.ask_user:
             idx, remember = self.ask_user(amb.question, [label for _, label in amb.options])
@@ -218,6 +358,7 @@ class Engine:
         self._log(run, "code", "ambiguity", {"key": amb.pref_key, "options": values},
                   {"choice": choice, "decided_by": how})
         self._record(run, "ambiguity", choice)
+        return {"pref_key": amb.pref_key, "options": values, "choice": choice, "decided_by": how}
 
     # ------------------------------------------------------------------ investigation
     def _sources_for(self, run: Run, value_type: str) -> dict[str, Source]:
@@ -235,6 +376,8 @@ class Engine:
         current = {"name": tm.param, "param_type": t}
 
         sel = self._ask_one(run, "PICK_SELECTOR", Q.PICK_SELECTOR(SELECTORS[t]), self._state(run, current_menu=current))
+        if sel.probability < self.thr["PICK_SELECTOR"]:
+            raise Reply("No estoy seguro de qué buscar. ¿Puedes decirlo de otra forma?")
         selector = Selector(sel.choice, t)
         self._record(run, "selector", selector.name)
 
@@ -250,6 +393,8 @@ class Engine:
                 return None
             a = self._ask_one(run, "PICK_SEARCH_TARGET", Q.PICK_SEARCH_TARGET(selector.name, left),
                               self._state(run, current_menu=current))
+            if a.probability < self.thr["PICK_SEARCH_TARGET"]:
+                return None
             self._record(run, "search_target", a.choice)
             return a.choice
 
@@ -263,6 +408,8 @@ class Engine:
             else:
                 a = self._ask_one(run, "PICK_SOURCE", Q.PICK_SOURCE(target, {k: v.description for k, v in left.items()}),
                                   self._state(run, current_menu=current))
+                if a.probability < self.thr["PICK_SOURCE"]:
+                    return None
                 src = left[a.choice]
             self._record(run, "source", src.id)
             return src
@@ -277,6 +424,10 @@ class Engine:
 
         for _ in range(self.limits["max_search_iterations"]):
             items, has_more = source.search(target, selector, page, run.ctx)
+            excluded = [it for it in items if (source.id, it.source_id) in run.exclude_items]
+            if excluded:  # a correction said these were wrong
+                items = [it for it in items if it not in excluded]
+                self._log(run, "code", "excluded", {}, {"items": [it.fields for it in excluded]})
             for it in items:
                 it.id = f"c{seq}"
                 seq += 1
@@ -319,7 +470,7 @@ class Engine:
                               {"selector": selector.name, "candidates": [i.id for _, i in values]},
                               {"param": tm.param, "value": value, "item": item.fields, "source": source.id,
                                "target": target})
-                    return value, item
+                    return value, item, source, target
                 step = "give_up"
             if step == "more_same_source":
                 page += 1
@@ -364,21 +515,88 @@ class Engine:
                 self._log(run, "llm", "write_failed", {}, {"error": str(e)})
         return text
 
-    # ------------------------------------------------------------------ history (minimal)
-    def _explain_previous(self, run: Run) -> str:
-        prev = run.ctx.last_turn["message_id"]
-        resolved = [n for n in self.store.nodes(prev) if n["name"] == "resolved"]
-        self._log(run, "code", "history.explain", {"message_id": prev}, {"resolved": len(resolved)})
-        if not resolved:
+    # ------------------------------------------------------------------ follow-ups
+    def _previous_trace(self, run: Run) -> dict | None:
+        for n in reversed(self.store.nodes(run.ctx.last_turn["message_id"])):
+            if n["name"] == "trace":
+                return n["output"]
+        return None
+
+    @staticmethod
+    def _describe(dec: dict) -> dict:
+        """What the System One needs to judge a previous decision: its question, outcome and alternatives."""
+        if dec["kind"] == "menu":
+            return {"question": dec["question"], "chosen": dec["chosen"], "options": dec["options"]}
+        out = {"question": dec["question"], "type": dec["type"], "value": dec["value"]}
+        if dec.get("how") == "search":
+            out.update(searched_for=dec["searched_for"], found=dec["item_fields"].get("title"))
+        else:
+            out["from"] = "the user's own words"
+        return out
+
+    def _plan_continue(self, run: Run, prev: dict | None) -> None:
+        run.mode = "continue"
+        decs = (prev or {}).get("decisions") or []
+        run.prev_by_key = {d["key"]: d for d in decs}
+        if not decs:
+            return
+        age_min = (run.ctx.now - datetime.fromisoformat(prev["now"])).total_seconds() / 60
+        if age_min > self.limits["reuse_ttl_minutes"]:  # too old to trust: resolve everything again
+            self._log(run, "code", "reuse_expired", {"age_minutes": round(age_min)}, {})
+            return
+        described = {d["id"]: self._describe(d) for d in decs}
+        state = self._state(run, previous={"user": prev["question"], "decisions": described})
+        ans = self._ask(run, "CHANGES_DECISION", {f"changes_{d['id']}": Q.CHANGES_DECISION(d["id"]) for d in decs},
+                        state)
+        for d in decs:
+            if ans[f"changes_{d['id']}"].probability < self.thr["CHANGES_DECISION"]:
+                run.plan[d["key"]] = d
+
+    def _plan_correct(self, run: Run, prev: dict | None) -> None:
+        run.mode = "correct"
+        if not prev:
+            return
+        decs = prev.get("decisions") or []
+        run.question = f"{prev['question']} — {run.question}"  # both are the user's own words
+        run.prev_by_key = {d["key"]: d for d in decs}
+        if not decs:
+            return
+        described = {d["id"]: self._describe(d) for d in decs}
+        crit = {d["id"]: f"{d['question']} → {d.get('chosen') or d.get('value')}" for d in decs}
+        a = self._ask_one(run, "WHICH_DECISION", Q.WHICH_DECISION(crit),
+                          self._state(run, previous={"user": prev["question"], "decisions": described}))
+        pos = next(i for i, d in enumerate(decs) if d["id"] == a.choice)
+        wrong = decs[pos]
+        for d in decs[:pos]:  # decisions before the wrong one stay; it and the later ones are redone
+            run.plan[d["key"]] = d
+        if wrong["kind"] == "menu":
+            run.exclude_options.setdefault(wrong["key"], set()).add(wrong["chosen"])
+        elif wrong.get("how") == "search":
+            run.exclude_items.add((wrong["source"], wrong["source_id"]))
+        elif wrong.get("ambiguity"):
+            amb = wrong["ambiguity"]
+            others = [v for v in amb["options"] if v != amb["choice"]]
+            if others:
+                run.ambiguity_override[wrong["key"]] = others[0]
+        self._log(run, "code", "correction_plan", {"wrong": wrong["key"]},
+                  {"kept": [d["key"] for d in decs[:pos]]})
+
+    def _explain_previous(self, run: Run, prev: dict | None) -> str:
+        searched = [d for d in (prev or {}).get("decisions", []) if d.get("how") == "search"]
+        self._log(run, "code", "history.explain", {"message_id": run.ctx.last_turn["message_id"]},
+                  {"searched": len(searched)})
+        if not searched:
             return "En el mensaje anterior no busqué nada: respondí con lo que me dijiste directamente."
         parts = []
-        for n in resolved:
-            o = n["output"]
-            title = o["item"].get("title", "?")
-            when = str(o["value"])[:10]
-            try:
-                when = fmt_date_es(datetime.fromisoformat(str(o["value"])).date())
-            except ValueError:
-                pass
-            parts.append(f'tomé «{title}» del {when} (buscando "{o["target"]}" en {o["source"]})')
+        for d in searched:
+            title = d["item_fields"].get("title", "?")
+            part = f'tomé «{title}» del {fmt_date_es(_load_value(d))} (buscando "{d["searched_for"]}" en {d["source"]})'
+            src = self._source_by_id(d["source"])
+            if src is not None and src.version() != d.get("source_version"):  # history, but say if it changed
+                now_item = src.get(d["source_id"])
+                if now_item is None:
+                    part += "; ese evento ya no existe"
+                elif now_item.values.get(d["type"]) != _load_value(d):
+                    part += f"; desde entonces se movió al {fmt_date_es(now_item.values[d['type']])}"
+            parts.append(part)
         return "En el mensaje anterior " + "; ".join(parts) + "."

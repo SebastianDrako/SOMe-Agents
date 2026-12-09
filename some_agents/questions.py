@@ -83,3 +83,35 @@ def SUFFICIENT() -> dict:
         "The response answers what was asked, with no missing information.",
         "Something the user asked for is missing or needs explanation.",
     )
+
+
+# --- follow-ups (edits of the previous trace) -----------------------------------------
+
+FOLLOW_UP_OPTIONS = {
+    "explain": "It asks what the assistant chose, found or did in the previous answer, or why.",
+    "correct": "It says the previous answer used something wrong and states or implies the right one.",
+    "continue": "It asks for something new that reuses the previous request, changing or adding a detail.",
+}
+
+
+def FOLLOW_UP() -> dict:
+    return choice("How does the user's message relate to the previous message?", FOLLOW_UP_OPTIONS)
+
+
+def CHANGES_DECISION(decision_id: str) -> dict:
+    return noul(
+        f'Does the new message need a different outcome for previous decision "{decision_id}"?',
+        "Answering the new message requires choosing another option, or another value or search, for this decision.",
+        "This decision can be kept exactly as it was to answer the new message.",
+    )
+
+
+def ANCHOR() -> dict:
+    return choice("Is the new value given relative to the previous value, or on its own?", {
+        "relative_to_previous": "It is defined from the previous value (e.g. 'the day after', 'that same day', 'a week later').",
+        "independent": "It is defined on its own (e.g. 'tomorrow', 'next Friday', 'March 14').",
+    })
+
+
+def WHICH_DECISION(options: dict[str, str]) -> dict:
+    return choice("Which previous decision does the user's correction refer to?", options)

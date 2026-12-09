@@ -86,6 +86,7 @@ class Item:
     values: dict  # typed values the engine can extract: {"date": date(...)}
     score: float = 0.0
     group_size: int = 1
+    source_id: str = ""  # stable id inside its source (e.g. the event UID), used to revalidate and exclude
 
 
 class Source:
@@ -98,6 +99,14 @@ class Source:
     def search(self, text: str, selector: "Selector | None", page: int, ctx: Context) -> tuple[list[Item], bool]:
         """Return (items, has_more)."""
         raise NotImplementedError
+
+    def version(self) -> str:
+        """Changes whenever the underlying data changes (file mtime, sync token…)."""
+        return ""
+
+    def get(self, source_id: str) -> Item | None:
+        """The current state of one item, or None if it no longer exists."""
+        return None
 
 
 @dataclass

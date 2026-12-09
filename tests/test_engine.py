@@ -104,7 +104,7 @@ def test_refers_to_previous_explains_last_resolution(setup):
     emb, store, skill = setup
     script = {"pick_skill": "calendar", "menu": "check_availability", "enough_info": 0.05, "pick_selector": "next",
               "pick_search_target": lambda st, q: next(iter(q["criteria"])), "next_step": "resolve",
-              "sufficient": 0.9, "refers_to_previous": 0.95}
+              "sufficient": 0.9, "refers_to_previous": 0.95, "follow_up": "explain"}
     s1 = ScriptedSystemOne(script, about=lambda f: 0.95 if "cardiología" in f["title"] else 0.02)
     eng = Engine(s1, emb, store, [skill])
     script["refers_to_previous"] = 0.0
@@ -400,3 +400,19 @@ def test_nobody_to_ask_takes_the_nearest(setup):
     eng = Engine(ScriptedSystemOne(_weekday_script("upcoming")), emb, store, [skill])
     assert eng.handle("¿Qué tengo el próximo jueves?", now=WED).startswith("El 10 de diciembre")
     assert any(n["name"] == "ambiguity" and n["output"]["decided_by"] == "default" for n in store.nodes("msg_000001"))
+
+
+def test_search_questions_below_threshold_stop_the_search(setup):
+    emb, store, skill = setup
+
+    class LowSelector(ScriptedSystemOne):
+        def call(self, state, questions, images=None):
+            res = super().call(state, questions, images)
+            if "pick_selector" in res.answers:
+                a = res.answers["pick_selector"].raw
+                a["probabilities"] = {k: (0.3 if k == a["choice"] else 0.7 / (len(a["probabilities"]) - 1))
+                                      for k in a["probabilities"]}
+            return res
+
+    reply = Engine(LowSelector({**BASE, "next_step": "resolve"}), emb, store, [skill]).handle("¿Mi cita?", now=NOW)
+    assert reply.startswith("No estoy seguro de qué buscar")

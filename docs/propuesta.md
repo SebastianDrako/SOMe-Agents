@@ -740,7 +740,31 @@ Bugs y debilidades que encontraron, ya corregidos:
 - Orden de decisión: preferencia guardada → pregunta al usuario (con la opción de recordar) → si no hay a quién preguntar, la lectura más cercana. Queda en el log con quién decidió.
 - Evaluación: **42/42**, incluidos los casos de recordar/no recordar y sin preguntas de más.
 
-Hueco detectado: un mensaje que depende del anterior pero es una **continuación** ("¿Y el próximo viernes?") hoy va a "explicar lo que hice". Falta distinguir explicar / corregir / continuar.
+### Seguimientos: una edición de la traza anterior
+
+Cada mensaje guarda en el log una **traza**: las decisiones tomadas, cada una con su pregunta, la opción elegida y las alternativas, o el valor y cómo se obtuvo (del texto del usuario o de una búsqueda, con fuente, id del elemento y versión de la fuente). Un seguimiento edita esa traza; nada es propio de una skill:
+
+| Tipo (`FOLLOW_UP`) | Qué hace |
+|---|---|
+| **explicar** | Lee la traza (es historia: si el dato cambió desde entonces, lo dice) |
+| **continuar** | `CHANGES_DECISION` en paralelo por decisión; las que no cambian se reutilizan sin preguntar. Si un valor tipado cambia, `ANCHOR` decide si es relativo al anterior: el código toma el valor anterior como "hoy" para ese cálculo ("al día siguiente" = "mañana" desde la fecha anterior) |
+| **corregir** | `WHICH_DECISION` elige la decisión equivocada; las anteriores se mantienen, esa y las siguientes se rehacen con la pregunta original + la corrección, **excluyendo** lo elegido antes (la opción de menú, el elemento encontrado o la otra lectura de una ambigüedad). Si venía de una preferencia guardada, se pregunta si se cambia |
+
+Reglas aprendidas con Snap (25/25 en pruebas aisladas, con trazas de calendario, correo y archivos):
+
+- Una decisión se describe con su pregunta, la opción elegida **y las alternativas**, y si salió de una búsqueda, **qué se buscó y qué se encontró**. Sin eso, Snap no podía saber que "¿tengo huecos?" pide otra acción (6/9 → 12/12).
+- Las dependencias las resuelve el código: una decisión solo se reutiliza si el camino nuevo pasa por la misma clave (skill/menú o skill/parámetro).
+
+Política de caché (reutilizar decisiones es una caché):
+
+1. Se reutilizan **decisiones**, nunca resultados: los flujos se ejecutan siempre contra los datos actuales.
+2. Un valor que salió de una búsqueda se **revalida**: si la versión de la fuente no cambió, se reutiliza; si cambió, `get(id)` trae el elemento actual (si se movió, se usa el valor nuevo; si ya no existe, la decisión se rehace).
+3. Las fuentes exponen `version()` y `get(id)`; el calendario se recarga solo cuando cambia el archivo.
+4. Caducidad (`reuse_ttl_minutes`, 30 por defecto): pasado ese tiempo no se reutiliza nada, aunque el seguimiento se sigue entendiendo.
+
+Resultados: 87 pruebas sin red; evaluación con Snap **49/49**, incluidos 7 seguimientos (al día siguiente, otra acción el mismo día, otro día de la semana, una semana después, corregir el evento encontrado, corregir la lectura de la semana y corregir la acción).
+
+Corregido en el camino: los umbrales de `PICK_SELECTOR`, `PICK_SEARCH_TARGET` y `PICK_SOURCE` no se aplicaban; y `REFERS_TO_PREVIOUS` usaba para Snap el umbral calibrado para Jev (0.7 → 0.5).
 
 Pendiente en el código: pregunta y preferencia para "el próximo jueves", corrección de decisiones previas, `ask_user`, multi-hop, roles invitado/agente completos, más skills.
 

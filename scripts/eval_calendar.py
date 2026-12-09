@@ -28,7 +28,7 @@ from some_agents.writer import make_writer  # noqa: E402
 def resolved_date(store: Store, mid: str) -> str | None:
     value = None
     for n in store.nodes(mid):
-        if n["name"] in ("resolve_value", "resolved"):
+        if n["name"] in ("resolve_value", "resolved", "reused_value"):
             value = str(n["output"]["value"])[:10]
     return value
 

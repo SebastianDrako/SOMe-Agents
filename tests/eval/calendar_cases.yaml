@@ -118,3 +118,33 @@ cases:
     turns:
       - { text: "¿El día de mi próxima cita médica, a dónde tengo un espacio libre?", date: "2036-03-14" }
       - { text: "¿Qué tengo el viernes de esta semana?", date: "2026-12-11" }
+
+  # --- follow-ups: continue and correct (edits of the previous trace) -------------------
+  - id: continue_day_after
+    turns:
+      - { text: "¿El día de mi próxima cita médica, a dónde tengo un espacio libre?", date: "2036-03-14" }
+      - { text: "¿Y al día siguiente?", date: "2036-03-15" }
+  - id: continue_same_day_other_action
+    turns:
+      - { text: "¿El día de mi próxima cita médica, a dónde tengo un espacio libre?", date: "2036-03-14" }
+      - { text: "¿Y qué más tengo ese día?", date: "2036-03-14", reply_contains: "eventos" }
+  - id: continue_new_weekday
+    turns:
+      - { text: "¿El día de mi próxima cita médica, a dónde tengo un espacio libre?", date: "2036-03-14" }
+      - { text: "¿Y el próximo viernes?", ask: { choose: 0 }, date: "2026-12-11" }
+  - id: continue_week_later
+    turns:
+      - { text: "¿Qué tengo el viernes de la semana que viene?", date: "2026-12-18" }
+      - { text: "¿Y una semana después?", date: "2026-12-25" }
+  - id: correct_found_event
+    turns:
+      - { text: "¿Cuándo es mi próxima cita médica?", date: "2036-03-14" }
+      - { text: "No, me refería al dentista", date: "2036-06-02" }
+  - id: correct_weekday_reading
+    turns:
+      - { text: "¿Qué tengo el próximo jueves?", ask: { choose: 1 }, date: "2026-12-17" }
+      - { text: "No, el de esta semana", date: "2026-12-10" }
+  - id: correct_action
+    turns:
+      - { text: "¿Qué tengo mañana?", date: "2026-12-08" }
+      - { text: "No, quería saber si tengo huecos", date: "2026-12-08", reply_contains: "libre" }
