@@ -1,0 +1,4 @@
+# Notes skill configuration
+notes_path: "data/notes.md"   # one note per paragraph (separated by a blank line)
+search:
+  k: 8                        # page size

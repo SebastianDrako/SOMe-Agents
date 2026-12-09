@@ -42,6 +42,17 @@ class ScriptedSystemOne:
                 item = state["context"]["findings"]["items"][key[3:]]
                 answers[key] = Answer("noul", {"type": "noul", "noul": self.about(item)})
                 continue
+            if key in ("answers", "follow") and key not in self.script:
+                # scripts written for the old single NEXT_STEP: "resolve" means "it answers"; no hops
+                ns = self.script.get("next_step")
+                if key == "follow":
+                    value = 0.0
+                elif callable(ns):
+                    value = 1.0 if ns(state, {"criteria": {"resolve": None, "give_up": None}}) == "resolve" else 0.0
+                else:
+                    value = 1.0 if ns == "resolve" else 0.0
+                answers[key] = Answer("noul", {"type": "noul", "noul": value})
+                continue
             value = self.script[key] if not callable(self.script.get(key)) else self.script[key](state, q)
             if q["type"] == "noul":
                 answers[key] = Answer("noul", {"type": "noul", "noul": value})
@@ -416,3 +427,15 @@ def test_search_questions_below_threshold_stop_the_search(setup):
 
     reply = Engine(LowSelector({**BASE, "next_step": "resolve"}), emb, store, [skill]).handle("¿Mi cita?", now=NOW)
     assert reply.startswith("No estoy seguro de qué buscar")
+
+
+def test_single_option_choice_is_answered_without_a_call(setup):
+    emb, store, skill = setup
+    s1 = ScriptedSystemOne({})
+    eng = Engine(s1, emb, store, [skill])
+    from some_agents import questions as Q
+    from some_agents.engine import Run
+    from some_agents.core import Context
+    run = Run("x", Context(now=NOW, message_id="m1"))
+    ans = eng._ask(run, "PICK_FRAGMENT", {"pick": Q.PICK_FRAGMENT("t", ["solo"])}, {})
+    assert ans["pick"].choice == "solo" and ans["pick"].probability == 1.0 and s1.calls == []

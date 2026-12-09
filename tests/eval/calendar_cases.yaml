@@ -10,6 +10,7 @@
 #   skill_none:      the request is out of scope (no skill chosen)
 #   ask:             the agent must ask the user once; {choose: index, remember: bool} is the answer.
 #                    Without it, any question from the agent fails the case.
+#   (data: scripts/generate_calendar.py and scripts/generate_notes.py with their defaults)
 #   no_action:       no flow was executed (nothing was shown or done)
 now: "2026-12-07T10:00:00"
 
@@ -60,7 +61,7 @@ cases:
 
   # --- dates found by searching --------------------------------------------------
   - id: main_case
-    turns: [{ text: "¿El día de mi próxima cita médica, a dónde tengo un espacio libre?", date: "2036-03-14" }]
+    turns: [{ text: "¿El día de mi próxima cita médica, a dónde tengo un espacio libre?", date: "2029-08-21" }]
   - id: next_cardiologist
     turns: [{ text: "¿Qué tengo el día de mi próxima cita con el cardiólogo?", date: "2036-03-14" }]
   - id: next_dentist
@@ -81,7 +82,7 @@ cases:
   - id: when_next_cardiologist
     turns: [{ text: "¿Cuándo es mi próxima cita con el cardiólogo?", date: "2036-03-14", reply_contains: "2036" }]
   - id: count_with_writer
-    turns: [{ text: "¿Cuántas reuniones de equipo tengo mañana?", date: "2026-12-08", reply_contains: "2" }]
+    turns: [{ text: "¿Cuántas reuniones de equipo tengo mañana?", date: "2026-12-08", reply_contains: "17:00" }]
 
   # --- things that do not exist ----------------------------------------------------
   - id: not_found_trip
@@ -108,29 +109,29 @@ cases:
   # --- conversations -----------------------------------------------------------------
   - id: memory_explain
     turns:
-      - { text: "¿El día de mi próxima cita médica, a dónde tengo un espacio libre?", date: "2036-03-14" }
-      - { text: "¿Qué cita tomaste?", reply_contains: "cardiología" }
+      - { text: "¿El día de mi próxima cita médica, a dónde tengo un espacio libre?", date: "2029-08-21" }
+      - { text: "¿Qué cita tomaste?", reply_contains: "Gómez" }
   - id: memory_nothing_searched
     turns:
       - { text: "¿Qué tengo mañana?", date: "2026-12-08" }
       - { text: "¿De dónde sacaste esa fecha?", reply_starts: "En el mensaje anterior no busqué" }
   - id: memory_new_request
     turns:
-      - { text: "¿El día de mi próxima cita médica, a dónde tengo un espacio libre?", date: "2036-03-14" }
+      - { text: "¿El día de mi próxima cita médica, a dónde tengo un espacio libre?", date: "2029-08-21" }
       - { text: "¿Qué tengo el viernes de esta semana?", date: "2026-12-11" }
 
   # --- follow-ups: continue and correct (edits of the previous trace) -------------------
   - id: continue_day_after
     turns:
-      - { text: "¿El día de mi próxima cita médica, a dónde tengo un espacio libre?", date: "2036-03-14" }
-      - { text: "¿Y al día siguiente?", date: "2036-03-15" }
+      - { text: "¿El día de mi próxima cita médica, a dónde tengo un espacio libre?", date: "2029-08-21" }
+      - { text: "¿Y al día siguiente?", date: "2029-08-22" }
   - id: continue_same_day_other_action
     turns:
-      - { text: "¿El día de mi próxima cita médica, a dónde tengo un espacio libre?", date: "2036-03-14" }
-      - { text: "¿Y qué más tengo ese día?", date: "2036-03-14", reply_contains: "eventos" }
+      - { text: "¿El día de mi próxima cita médica, a dónde tengo un espacio libre?", date: "2029-08-21" }
+      - { text: "¿Y qué más tengo ese día?", date: "2029-08-21", reply_contains: "eventos" }
   - id: continue_new_weekday
     turns:
-      - { text: "¿El día de mi próxima cita médica, a dónde tengo un espacio libre?", date: "2036-03-14" }
+      - { text: "¿El día de mi próxima cita médica, a dónde tengo un espacio libre?", date: "2029-08-21" }
       - { text: "¿Y el próximo viernes?", ask: { choose: 0 }, date: "2026-12-11" }
   - id: continue_week_later
     turns:
@@ -138,7 +139,7 @@ cases:
       - { text: "¿Y una semana después?", date: "2026-12-25" }
   - id: correct_found_event
     turns:
-      - { text: "¿Cuándo es mi próxima cita médica?", date: "2036-03-14" }
+      - { text: "¿Cuándo es mi próxima cita médica?", date: "2029-08-21" }
       - { text: "No, me refería al dentista", date: "2036-06-02" }
   - id: correct_weekday_reading
     turns:
@@ -148,3 +149,19 @@ cases:
     turns:
       - { text: "¿Qué tengo mañana?", date: "2026-12-08" }
       - { text: "No, quería saber si tengo huecos", date: "2026-12-08", reply_contains: "libre" }
+
+  # --- chained searches (multi-hop): the clue is in another source -------------------------
+  - id: chain_one_hop
+    turns: [{ text: "¿Qué tengo libre el día de mi próxima cita con el médico que me recomendó Ana?", date: "2036-03-14" }]
+  - id: chain_one_hop_other_person
+    turns: [{ text: "¿Qué tengo libre el día de mi próxima cita con el médico que me recomendó Lucía?", date: "2031-02-10" }]
+  - id: chain_two_hops
+    turns: [{ text: "¿Qué tengo el día de mi próxima cita con el médico que me recomendó la hermana de Luis?", date: "2036-03-14" }]
+  - id: chain_dead_end
+    turns: [{ text: "¿Qué tengo el día de mi próxima cita con el abogado que me recomendó Pedro?", reply_starts: "No encontré" }]
+  - id: chain_explain
+    turns:
+      - { text: "¿Qué tengo libre el día de mi próxima cita con el médico que me recomendó Ana?", date: "2036-03-14" }
+      - { text: "¿Cómo supiste cuál médico era?", reply_contains: "notes.search" }
+  - id: notes_direct
+    turns: [{ text: "¿Cuál es la clave del wifi?", reply_contains: "girasol-2026" }]

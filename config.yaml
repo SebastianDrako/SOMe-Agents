@@ -33,6 +33,6 @@ storage:
   path: "data/some.db"
 
 limits:
-  max_calls: 40
+  max_calls: 60                      # chained searches need more steps
   max_search_iterations: 6
   max_pages: 3

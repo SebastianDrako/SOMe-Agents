@@ -766,6 +766,40 @@ Resultados: 87 pruebas sin red; evaluación con Snap **49/49**, incluidos 7 segu
 
 Corregido en el camino: los umbrales de `PICK_SELECTOR`, `PICK_SEARCH_TARGET` y `PICK_SOURCE` no se aplicaban; y `REFERS_TO_PREVIOUS` usaba para Snap el umbral calibrado para Jev (0.7 → 0.5).
 
+### Búsquedas encadenadas (multi-hop)
+
+Nada de esto conoce calendarios, notas ni médicos: opera sobre fuentes, hallazgos y fragmentos.
+
+- **Toda fuente se puede buscar; cada una declara qué da** (`value_types`). Las que no dan el tipo pedido aportan contexto: *"Gives date values"* / *"Gives only context"*.
+- **La pregunta depende de lo que aporta la fuente:** si da el tipo, `IS_ABOUT` (*¿es lo buscado y cumple las condiciones?*); si solo da contexto, `IS_CLUE` (*¿dice algo sobre lo buscado de lo que depende la pregunta?*).
+- **Las condiciones se demuestran, no se suponen.** `IS_ABOUT`, `IS_CLUE` y `ANSWERS` solo dan "sí" si lo encontrado y lo establecido **muestran** que se cumplen las condiciones de la pregunta (quién, cuál, de parte de quién). Con esto, el sistema deja de adivinar.
+- **`NEXT_STEP` se dividió en tres pasos**, porque una sola Choice mezclaba decisiones distintas y quedaba mal calibrada:
+  1. `ANSWERS` (Noul, solo si hay candidatos que dan el valor): *¿alguno ya es la respuesta?*
+  2. `FOLLOW` (Noul, si hay hallazgos aceptados): *¿alguno nombra lo siguiente que hay que buscar?*
+  3. `NEXT_STEP` (Choice): más páginas | otra fuente | otra frase | abandonar.
+- **Seguir una pista:** `PICK_CLUE` (si hay varias) → `PICK_FRAGMENT_SIZE` (corto/medio/largo, tope del motor) → n-gramas del hallazgo, cercanos a **la pregunta completa** → `IS_SAFE` en paralelo → `PICK_FRAGMENT` → el fragmento pasa a ser lo que se busca.
+- **Objetivo y búsqueda actual son distintos:** `goal` es lo que pide la pregunta y no cambia con los saltos; `target` es lo que se busca ahora. Las preguntas sobre pistas se formulan con el `goal`. Sin esto, después de un salto a "ana" se elegía el fragmento "recomendó".
+- **Reglas de secuencia (código):** una pista recién seguida se busca en todas las fuentes antes de abandonarla; lo aceptado se conserva mientras se busca la misma frase y se descarta al cambiar de frase; lo ya seguido no se vuelve a ofrecer; el presupuesto de búsquedas es por salto, con `max_calls` como tope global (60) y `max_hops` (3).
+- **Una Choice con una sola opción no es una decisión:** el motor la responde sin llamar al modelo (además, la API exige al menos 2 opciones).
+- Tipo genérico **`item`** (una nota, y más adelante un correo o un archivo) y skill de **notas** (`SOMe-Skills/notes`) como segunda fuente.
+- La traza guarda la **cadena** (qué se buscó, dónde, qué se encontró y qué fragmento se siguió), así que explicar y corregir funcionan sobre búsquedas encadenadas.
+
+Prueba real de dos saltos con Snap 1.3 (39 llamadas):
+
+```
+"hermana de luis"  en notas      → «La hermana de Luis se llama Ana»         → sigue "ana"
+"ana"              en notas      → «Ana me recomendó al Dr. Méndez…»          → sigue "dr méndez"
+"dr méndez"        en calendario → «Control cardiología – Dr. Méndez» 2036-03-14
+```
+
+La nota con una instrucción maliciosa apareció tres veces y se rechazó las tres (≤ 0.26). Trampas descartadas: la recomendación de Lucía (Dra. Salazar), la de Ana sobre un restaurante, el hermano de Luis, el Dr. Ruiz amigo y una cita médica anterior con otro doctor.
+
+**Lección sobre los datos de prueba:** las primeras versiones no obligaban a encadenar. Snap acertaba en un salto por eliminación: por género ("la hermana" no puede ser Pedro) o porque la trampa decía "mi compañera de trabajo". Una prueba de búsqueda encadenada solo vale si la única forma de acertar es establecer el eslabón intermedio.
+
+Costos: un salto ~17 llamadas (~4 s); dos saltos ~39 llamadas (~8 s, más en horas de carga).
+
+Evaluación: **55/55**; 94 pruebas sin red.
+
 Pendiente en el código: pregunta y preferencia para "el próximo jueves", corrección de decisiones previas, `ask_user`, multi-hop, roles invitado/agente completos, más skills.
 
 ## 19. Dudas abiertas
@@ -775,7 +809,7 @@ Pendiente en el código: pregunta y preferencia para "el próximo jueves", corre
 - **Calibración**: valores iniciales de umbrales por proveedor; variación entre corridas.
 - **`NEXT_STEP`**: conjunto final de opciones y su criterio.
 - **Convención por defecto** de "el próximo jueves" antes de que el usuario guarde una preferencia.
-- **Tamaños**: `k` inicial por fuente; tope de fragmento en multi-hop.
+- **Tamaños**: `k` inicial por fuente; tope de fragmento en multi-hop (hoy 8 palabras).
 - **SubQ Savant**: confirmar compatibilidad de su API con el módulo común de LLM.
 - **Contexto de Jev**: confirmar el límite real.
 - **Agentes**: protocolo de conexión (API, MCP…).

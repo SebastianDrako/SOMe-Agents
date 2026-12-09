@@ -11,7 +11,7 @@ from .core import Context, Flow, Item, Menu, Selector, Skill, Source, TypedMenu
 from .embeddings import Embedder
 from .store import Store
 from .system_one import Answer, SystemOne
-from .topics import topic_candidates
+from .topics import fragment_candidates, topic_candidates
 from .types import SELECTORS, TYPE_AMBIGUITIES, TYPE_TREES, apply_selector, fmt_date_es
 
 DEFAULT_THRESHOLDS = {
@@ -28,18 +28,38 @@ DEFAULT_THRESHOLDS = {
     "CHANGES_DECISION": 0.5,
     "ANCHOR": 0.5,
     "WHICH_DECISION": 0.5,
+    "PICK_CLUE": 0.3,
+    "PICK_FRAGMENT_SIZE": 0.3,
+    "IS_SAFE": 0.5,
+    "IS_CLUE": 0.5,
+    "ANSWERS": 0.5,
+    "FOLLOW": 0.5,
+    "PICK_FRAGMENT": 0.3,
 }
 
-DEFAULT_LIMITS = {"max_calls": 40, "max_search_iterations": 6, "max_pages": 3, "topic_candidates": 6,
-                  "reuse_ttl_minutes": 30}
+DEFAULT_LIMITS = {"max_calls": 50, "max_search_iterations": 6, "max_pages": 3, "topic_candidates": 6,
+                  "reuse_ttl_minutes": 30, "max_hops": 3, "fragment_candidates": 8}
 
 
 def _dump_value(v) -> dict:
-    return {"value": v.isoformat(), "value_kind": "datetime" if isinstance(v, datetime) else "date"}
+    if isinstance(v, datetime):
+        return {"value": v.isoformat(), "value_kind": "datetime"}
+    if isinstance(v, date):
+        return {"value": v.isoformat(), "value_kind": "date"}
+    return {"value": str(v), "value_kind": "text"}
 
 
 def _load_value(d: dict):
-    return datetime.fromisoformat(d["value"]) if d.get("value_kind") == "datetime" else date.fromisoformat(d["value"])
+    kind = d.get("value_kind")
+    if kind == "datetime":
+        return datetime.fromisoformat(d["value"])
+    if kind == "date":
+        return date.fromisoformat(d["value"])
+    return d["value"]
+
+
+def _show_value(v) -> str:
+    return fmt_date_es(v) if isinstance(v, date) else f"«{v}»"
 
 
 class Reply(Exception):
@@ -135,6 +155,19 @@ class Engine:
         return {"question": run.question, "context": ctx, "previous_choices": list(run.choices)}
 
     def _ask(self, run: Run, name: str, questions: dict, state: dict) -> dict[str, Answer]:
+        # A choice with a single option is not a decision: answer it here, without a call.
+        local = {k: q for k, q in questions.items() if q["type"] == "choice" and len(q["criteria"]) == 1}
+        if local:
+            answers = {}
+            for k, q in local.items():
+                only = next(iter(q["criteria"]))
+                answers[k] = Answer("choice", {"type": "choice", "choice": only, "probabilities": {only: 1.0},
+                                               "confidence": 1.0})
+            self._log(run, "code", name, {"single_option": True}, {k: {"choice": a.choice} for k, a in answers.items()})
+            rest = {k: q for k, q in questions.items() if k not in local}
+            if rest:
+                answers.update(self._ask(run, name, rest, state))
+            return answers
         run.calls += 1
         if run.calls > self.limits["max_calls"]:
             raise Reply("Esto requiere más pasos de los que tengo permitidos. ¿Puedes ser más específico?")
@@ -255,6 +288,8 @@ class Engine:
                 self._decide(run, {**dec, "id": None})
                 return tm.next
 
+        if tm.param_type not in TYPE_TREES:  # values that can only be found, never stated (an item, a note…)
+            return self._resolve_by_search(run, tm, base)
         tree_fn, resolver = TYPE_TREES[tm.param_type]
         ctx, anchored_to = run.ctx, None
         prev = run.prev_by_key.get(key)
@@ -290,12 +325,17 @@ class Engine:
             self._decide(run, {**base, **_dump_value(value), "how": "tree", "tree_params": tp,
                                "ambiguity": amb, "anchored_to": anchored_to})
         else:
-            value, item, source, target = self._investigate(run, tm)
-            run.params[tm.param] = value
-            run.params[f"{tm.param}__item"] = item
-            self._decide(run, {**base, **_dump_value(value), "how": "search", "searched_for": target,
-                               "source": source.id, "source_id": item.source_id, "source_version": source.version(),
-                               "item_fields": item.fields})
+            return self._resolve_by_search(run, tm, base)
+        self._record(run, tm.param, str(value))
+        return tm.next
+
+    def _resolve_by_search(self, run: Run, tm: TypedMenu, base: dict):
+        value, item, source, target, chain = self._investigate(run, tm)
+        run.params[tm.param] = value
+        run.params[f"{tm.param}__item"] = item
+        self._decide(run, {**base, **_dump_value(value), "how": "search", "searched_for": target,
+                           "source": source.id, "source_id": item.source_id, "source_version": source.version(),
+                           "item_fields": item.fields, "chain": chain})
         self._record(run, tm.param, str(value))
         return tm.next
 
@@ -361,17 +401,18 @@ class Engine:
         return {"pref_key": amb.pref_key, "options": values, "choice": choice, "decided_by": how}
 
     # ------------------------------------------------------------------ investigation
-    def _sources_for(self, run: Run, value_type: str) -> dict[str, Source]:
+    def _sources_for(self, run: Run) -> dict[str, Source]:
+        """Every source the sender may read. Those that cannot give the value still give clues."""
         out = {}
         for s in self.skills.values():
             if not self._skill_allowed(s, run.ctx.sender_role):
                 continue
             for src in s.exports:
-                if value_type in src.value_types:
-                    out[src.id] = src
+                out[src.id] = src
         return out
 
     def _investigate(self, run: Run, tm: TypedMenu):
+        """Find a typed value in the sources. Findings that name something else can be followed (multi-hop)."""
         t = tm.param_type
         current = {"name": tm.param, "param_type": t}
 
@@ -383,16 +424,28 @@ class Engine:
 
         topics = topic_candidates(run.question, self.embedder, k=self.limits["topic_candidates"])
         self._log(run, "code", "topic_candidates", {"question": run.question}, {"candidates": topics})
-        sources = self._sources_for(run, t)
+        sources = self._sources_for(run)
         used_targets: set[str] = set()
         exhausted: set[str] = set()
+        chain: list[dict] = []
+
+        followed: set[tuple] = set()  # (source, item) already followed: never followed twice
+
+        def established() -> list[dict]:
+            return [{"found": h["fragment"], "in": h["finding"]} for h in chain]
+
+        def gives(src: Source) -> str:
+            return f"Gives {t} values." if t in src.value_types else f"Gives only context (no {t} values)."
 
         def pick_target() -> str | None:
             left = [x for x in topics if x not in used_targets]
             if not left:
                 return None
-            a = self._ask_one(run, "PICK_SEARCH_TARGET", Q.PICK_SEARCH_TARGET(selector.name, left),
-                              self._state(run, current_menu=current))
+            if used_targets:  # a retry: what is still unknown comes first
+                q = Q.PICK_RETRY_TARGET(selector.name, sorted(used_targets), left)
+            else:
+                q = Q.PICK_SEARCH_TARGET(selector.name, left)
+            a = self._ask_one(run, "PICK_SEARCH_TARGET", q, self._state(run, current_menu=current))
             if a.probability < self.thr["PICK_SEARCH_TARGET"]:
                 return None
             self._record(run, "search_target", a.choice)
@@ -406,8 +459,9 @@ class Engine:
                 src = next(iter(left.values()))
                 self._log(run, "code", "PICK_SOURCE", {"options": list(left)}, {"choice": src.id, "single": True})
             else:
-                a = self._ask_one(run, "PICK_SOURCE", Q.PICK_SOURCE(target, {k: v.description for k, v in left.items()}),
-                                  self._state(run, current_menu=current))
+                crit = {k: f"{v.description} {gives(v)}" for k, v in left.items()}
+                a = self._ask_one(run, "PICK_SOURCE", Q.PICK_SOURCE(target, crit),
+                                  self._state(run, current_menu=current, established=established() or None))
                 if a.probability < self.thr["PICK_SOURCE"]:
                     return None
                 src = left[a.choice]
@@ -415,14 +469,16 @@ class Engine:
             return src
 
         target = pick_target()
+        goal = target  # what the user's question asks to find; hops change the target, never the goal
         source = pick_source(target) if target else None
         if not target or not source:
             raise Reply("No tengo dónde buscar eso.")
-        page = 0
-        accepted: list[Item] = []
-        seq = 0
+        page, accepted, seq = 0, [], 0
+        last_target = target
+        iterations = 0  # per hop; the call budget (max_calls) bounds the whole message
 
-        for _ in range(self.limits["max_search_iterations"]):
+        while iterations < self.limits["max_search_iterations"]:
+            iterations += 1
             items, has_more = source.search(target, selector, page, run.ctx)
             excluded = [it for it in items if (source.id, it.source_id) in run.exclude_items]
             if excluded:  # a correction said these were wrong
@@ -435,44 +491,82 @@ class Engine:
                       {"items": {it.id: it.fields for it in items}, "has_more": has_more})
             if items:
                 findings = {"source": source.id, "trusted": False, "items": {it.id: it.fields for it in items}}
-                qs = {f"is_{it.id}": Q.IS_ABOUT(it.id, target) for it in items}
-                ans = self._ask(run, "IS_ABOUT", qs, self._state(run, findings=findings))
-                newly = [it for it in items if ans[f"is_{it.id}"].probability >= self.thr["IS_ABOUT"]]
+                if chain:  # what earlier hops established, so conditions of the question can be checked
+                    findings["established"] = [{"found": h["fragment"], "in": h["finding"]} for h in chain]
+                # A source that gives the value is asked "is this it?"; one that only gives context, "is this a clue?"
+                ask = ("IS_ABOUT", Q.IS_ABOUT) if t in source.value_types else ("IS_CLUE", Q.IS_CLUE)
+                qs = {f"is_{it.id}": ask[1](it.id, target) for it in items}
+                ans = self._ask(run, ask[0], qs, self._state(run, findings=findings))
+                newly = [it for it in items if ans[f"is_{it.id}"].probability >= self.thr[ask[0]]
+                         and (source.id, it.source_id) not in followed]
+                for it in newly:
+                    it.origin = source.id
                 accepted += newly
                 self._record(run, "accepted", [it.id for it in newly])
 
-            valid = {}
-            if accepted:
-                valid["resolve"] = Q.NEXT_STEP_OPTIONS["resolve"]
-            if has_more and page + 1 < self.limits["max_pages"]:
-                valid["more_same_source"] = Q.NEXT_STEP_OPTIONS["more_same_source"]
-            if any(k not in exhausted | {source.id} for k in sources):
-                valid["other_source"] = Q.NEXT_STEP_OPTIONS["other_source"]
-            if any(x not in used_targets | {target} for x in topics):
-                valid["other_target"] = Q.NEXT_STEP_OPTIONS["other_target"]
-            valid["give_up"] = Q.NEXT_STEP_OPTIONS["give_up"]
-
-            if list(valid) == ["give_up"]:
-                step = "give_up"
-            else:
-                accepted_view = {"target": target, "source": source.id,
-                                 "accepted": {it.id: it.fields for it in accepted}}
-                a = self._ask_one(run, "NEXT_STEP", Q.NEXT_STEP(valid), self._state(run, findings=accepted_view))
-                step = a.choice
+            resolvable = [it for it in accepted if t in it.values]
+            view = {"target": target, "source": source.id, "gives": gives(source),
+                    "accepted": {it.id: it.fields for it in accepted}}
+            if chain:
+                view["established"] = established()
+            step = None
+            # 1. Is one of them already the answer?  2. Does one name the next thing to search?  (separate calls:
+            # the second only matters if the first says no)
+            if resolvable:
+                a = self._ask_one(run, "ANSWERS", Q.ANSWERS(target), self._state(run, findings=view))
+                if a.probability >= self.thr["ANSWERS"]:
+                    step = "resolve"
+            if step is None and accepted and len(chain) < self.limits["max_hops"]:
+                a = self._ask_one(run, "FOLLOW", Q.FOLLOW(), self._state(run, findings=view))
+                if a.probability >= self.thr["FOLLOW"]:
+                    step = "follow_finding"
+            if step is None:
+                # 3. Where to look next
+                valid = {}
+                if has_more and page + 1 < self.limits["max_pages"]:
+                    valid["more_same_source"] = Q.NEXT_STEP_OPTIONS["more_same_source"]
+                untried = any(k not in exhausted | {source.id} for k in sources)
+                if untried:
+                    valid["other_source"] = Q.NEXT_STEP_OPTIONS["other_source"]
+                following = bool(chain) and target == chain[-1]["fragment"]
+                if any(x not in used_targets | {target} for x in topics) and not (following and untried):
+                    # a clue just followed is searched in every source before it is abandoned
+                    valid["other_target"] = Q.NEXT_STEP_OPTIONS["other_target"]
+                valid["give_up"] = Q.NEXT_STEP_OPTIONS["give_up"]
+                if list(valid) == ["give_up"]:
+                    step = "give_up"
+                else:
+                    view["other_sources"] = {k: f"{v.description} {gives(v)}" for k, v in sources.items()
+                                             if k not in exhausted | {source.id}}
+                    step = self._ask_one(run, "NEXT_STEP", Q.NEXT_STEP(valid), self._state(run, findings=view)).choice
             self._record(run, "next_step", step)
 
             if step == "resolve":
-                values = [(it.values[t], it) for it in accepted if t in it.values]
+                values = [(it.values[t], it) for it in resolvable]
                 chosen = apply_selector(selector, values, run.ctx.now)
                 if chosen:
                     value, item = chosen
+                    src = sources.get(getattr(item, "origin", source.id), source)
                     self._log(run, "code", "resolved",
                               {"selector": selector.name, "candidates": [i.id for _, i in values]},
-                              {"param": tm.param, "value": value, "item": item.fields, "source": source.id,
-                               "target": target})
-                    return value, item, source, target
+                              {"param": tm.param, "value": value, "item": item.fields, "source": src.id,
+                               "target": target, "chain": chain})
+                    return value, item, src, target, chain
                 step = "give_up"
-            if step == "more_same_source":
+            if step == "follow_finding":
+                hop = self._follow_finding(run, accepted, goal, used_targets, established())
+                if hop is None:
+                    step = "give_up"
+                else:
+                    clue, fragment = hop
+                    followed.add((getattr(clue, "origin", source.id), clue.source_id))
+                    chain.append({"target": target, "source": getattr(clue, "origin", source.id),
+                                  "finding": clue.fields, "source_id": clue.source_id, "fragment": fragment})
+                    self._record(run, "follow", fragment)
+                    used_targets.update({target, fragment})
+                    target, page, accepted, exhausted, iterations = fragment, 0, [], set(), 0
+                    source = pick_source(target)
+            elif step == "more_same_source":
                 page += 1
             elif step == "other_source":
                 exhausted.add(source.id)
@@ -481,10 +575,60 @@ class Engine:
             elif step == "other_target":
                 used_targets.add(target)
                 target = pick_target()
-                page = 0
+                goal = target or goal
+                page, accepted = 0, []  # findings were judged against the previous phrase
+            last_target = target or last_target
             if step == "give_up" or source is None or target is None:
                 break
-        raise Reply(f'No encontré "{target}" en las fuentes disponibles.')
+        raise Reply(f'No encontré "{last_target}" en las fuentes disponibles.')
+
+    def _follow_finding(self, run: Run, accepted: list[Item], goal: str, used: set[str], established: list[dict]):
+        """Turn an accepted finding into the next thing to search for. Returns (finding, fragment) or None.
+
+        The fragment comes from untrusted data, so: its size is chosen by the System One within the engine's cap,
+        candidates are the n-grams closest to the target, each one must pass IS_SAFE, and it only feeds read-only
+        searches.
+        """
+        pool = list(accepted)
+        while pool:
+            if len(pool) == 1:
+                clue = pool[0]
+            else:
+                crit = {it.id: None for it in pool}
+                a = self._ask_one(run, "PICK_CLUE", Q.PICK_CLUE(goal, crit), self._state(
+                    run, findings={"trusted": False, "items": {it.id: it.fields for it in pool}}))
+                if a.probability < self.thr["PICK_CLUE"]:
+                    return None
+                clue = next(it for it in pool if it.id == a.choice)
+            pool.remove(clue)
+            finding = {"trusted": False, "items": {clue.id: clue.fields}}
+
+            size = self._ask_one(run, "PICK_FRAGMENT_SIZE", Q.PICK_FRAGMENT_SIZE(goal),
+                                 self._state(run, findings=finding))
+            if size.probability < self.thr["PICK_FRAGMENT_SIZE"]:
+                continue
+            text = " ".join(str(v) for v in clue.fields.values() if isinstance(v, str))
+            # candidates closest to the whole question (not to the last fragment), never something already followed
+            frags = [f for f in fragment_candidates(text, run.question, self.embedder, size.choice,
+                                                    k=self.limits["fragment_candidates"])
+                     if f not in used]
+            self._log(run, "code", "fragment_candidates", {"finding": clue.id, "size": size.choice},
+                      {"fragments": frags})
+            if not frags:
+                continue
+            ids = {f"f{i}": f for i, f in enumerate(frags)}
+            ans = self._ask(run, "IS_SAFE", {f"safe_{k}": Q.IS_SAFE(k) for k in ids},
+                            self._state(run, fragments={"trusted": False, "items": ids}))
+            safe = [f for k, f in ids.items() if ans[f"safe_{k}"].probability >= self.thr["IS_SAFE"]]
+            self._log(run, "code", "safe_fragments", {}, {"safe": safe, "rejected": [f for f in frags if f not in safe]})
+            if not safe:
+                continue
+            pick = self._ask_one(run, "PICK_FRAGMENT", Q.PICK_FRAGMENT(goal, safe),
+                                 self._state(run, findings=finding, established=established or None))
+            if pick.probability < self.thr["PICK_FRAGMENT"]:
+                continue
+            return clue, pick.choice
+        return None
 
     # ------------------------------------------------------------------ respond
     def _respond(self, run: Run, flow: Flow) -> str:
@@ -529,7 +673,10 @@ class Engine:
             return {"question": dec["question"], "chosen": dec["chosen"], "options": dec["options"]}
         out = {"question": dec["question"], "type": dec["type"], "value": dec["value"]}
         if dec.get("how") == "search":
-            out.update(searched_for=dec["searched_for"], found=dec["item_fields"].get("title"))
+            out.update(searched_for=dec["searched_for"],
+                       found=dec["item_fields"].get("title") or dec["item_fields"].get("text"))
+            if dec.get("chain"):
+                out["followed"] = [h["fragment"] for h in dec["chain"]]
         else:
             out["from"] = "the user's own words"
         return out
@@ -589,14 +736,16 @@ class Engine:
             return "En el mensaje anterior no busqué nada: respondí con lo que me dijiste directamente."
         parts = []
         for d in searched:
-            title = d["item_fields"].get("title", "?")
-            part = f'tomé «{title}» del {fmt_date_es(_load_value(d))} (buscando "{d["searched_for"]}" en {d["source"]})'
+            title = d["item_fields"].get("title") or d["item_fields"].get("text", "?")
+            part = f'tomé «{title}» ({_show_value(_load_value(d))}) buscando "{d["searched_for"]}" en {d["source"]}'
+            for hop in d.get("chain") or []:
+                part += f', a partir de "{hop["fragment"]}" que encontré en {hop["source"]}'
             src = self._source_by_id(d["source"])
             if src is not None and src.version() != d.get("source_version"):  # history, but say if it changed
                 now_item = src.get(d["source_id"])
                 if now_item is None:
                     part += "; ese evento ya no existe"
                 elif now_item.values.get(d["type"]) != _load_value(d):
-                    part += f"; desde entonces se movió al {fmt_date_es(now_item.values[d['type']])}"
+                    part += f"; desde entonces cambió a {_show_value(now_item.values[d['type']])}"
             parts.append(part)
         return "En el mensaje anterior " + "; ".join(parts) + "."

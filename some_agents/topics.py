@@ -19,10 +19,10 @@ the a an and or of to in on at for with is are was be do does my me i you your w
 WORD = re.compile(r"[\wáéíóúüñÁÉÍÓÚÜÑ]+", re.UNICODE)
 
 
-def ngrams(text: str, n_max: int = 4) -> list[str]:
+def ngrams(text: str, n_max: int = 4, n_min: int = 1) -> list[str]:
     words = WORD.findall(text.lower())
     out = []
-    for n in range(1, n_max + 1):
+    for n in range(n_min, n_max + 1):
         for i in range(len(words) - n + 1):
             g = words[i:i + n]
             if g[0] in STOPWORDS or g[-1] in STOPWORDS:
@@ -54,3 +54,17 @@ def topic_candidates(question: str, embedder: Embedder, k: int = 6, lam: float =
     vecs = embedder.embed([question] + grams, "document")
     idx = mmr(vecs[0], vecs[1:], k, lam)
     return [grams[i] for i in idx]
+
+
+FRAGMENT_SIZES = {"short": (1, 2), "medium": (3, 4), "long": (5, 8)}  # the engine's cap is the "long" maximum
+
+
+def fragment_candidates(text: str, criterion: str, embedder: Embedder, size: str, k: int = 8,
+                        lam: float = 0.7) -> list[str]:
+    """Fragments of a finding, of the size the System One chose, closest to the criterion (diverse via MMR)."""
+    n_min, n_max = FRAGMENT_SIZES[size]
+    grams = ngrams(text, n_max=n_max, n_min=n_min)
+    if not grams:
+        return []
+    vecs = embedder.embed([criterion] + grams, "document")
+    return [grams[i] for i in mmr(vecs[0], vecs[1:], k, lam)]

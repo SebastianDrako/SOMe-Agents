@@ -12,6 +12,7 @@ Primera versión de punta a punta:
 - Motor genérico (`some_agents/engine.py`): menús, menús tipados (fechas), investigación en fuentes, `NEXT_STEP`, respuesta con revisión `SUFFICIENT`.
 - Skill `calendar` sobre un archivo `.ics` local, con búsqueda híbrida (filtro temporal + EmbeddingGemma 2).
 - Redactor (Sistema 2) con SubQ Savant cuando la plantilla no basta; módulo común de LLM (OpenAI y compatibles, Ollama, Anthropic).
+- Búsquedas encadenadas entre fuentes (multi-hop) y skill de notas como segunda fuente.
 - Memoria mínima: `REFERS_TO_PREVIOUS` + explicación del mensaje anterior.
 - Log en árbol en SQLite.
 - CLI.
@@ -22,8 +23,9 @@ Primera versión de punta a punta:
 python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt
 
-# Datos de prueba: 20 eventos diarios, 2 años atrás y 10 adelante (~88.000 eventos)
+# Datos de prueba: 20 eventos diarios, 2 años atrás y 10 adelante (~88.000 eventos), y notas con pistas y trampas
 python scripts/generate_calendar.py
+python scripts/generate_notes.py
 
 # Llaves (ver config.yaml): SUBQ_API_KEY (Snap y Savant) o JEV_API_KEY.
 # Para el proveedor anthropic: pip install anthropic
@@ -35,6 +37,8 @@ python -m some_agents --debug --now 2026-12-07T10:00
 La primera ejecución descarga EmbeddingGemma 2 (ONNX, ~320 MB) y vectoriza los eventos; luego queda en caché en `data/some.db`.
 
 Opciones: `--debug` muestra cada decisión, `--now` fija la fecha actual, `--role master|guest|agent`, `-m "mensaje"` envía un solo mensaje.
+
+Para correr la evaluación con el System One real: `python scripts/eval_calendar.py`.
 
 ## Pruebas
 

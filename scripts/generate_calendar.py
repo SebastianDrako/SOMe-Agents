@@ -34,6 +34,8 @@ TRAPS = [  # share words with "cita médica" but are not medical appointments
 PAST_MEDICAL = [("Control médico general", "Clínica Norte"), ("Cita odontología", "Consultorio Dental Sonrisa")]
 TARGET = ("Control cardiología – Dr. Méndez", "Clínica Norte", datetime(2036, 3, 14, 9, 0), 60)
 LATER = ("Odontología – limpieza", "Consultorio Dental Sonrisa", datetime(2036, 6, 2, 15, 0), 60)
+DECOY = ("Cita Dr. Gómez – dermatología", "Centro Médico del Sur", datetime(2029, 8, 21, 10, 0), 60)  # earlier doctor
+DECOY2 = ("Cita Dra. Salazar – neurología", "Hospital Central", datetime(2031, 2, 10, 11, 0), 60)  # recommended by Pedro
 
 
 def esc(s: str) -> str:
@@ -66,7 +68,7 @@ def main() -> None:
     end = now.replace(year=now.year + a.future_years)
     slots = [datetime.min.replace(hour=7) + timedelta(minutes=30 * i) for i in range(26)]  # 07:00–19:30
     out, uid, d = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//SOMe Agents//test data//ES"], 0, start
-    special = {TARGET[2].date(): TARGET, LATER[2].date(): LATER}
+    special = {TARGET[2].date(): TARGET, LATER[2].date(): LATER, DECOY[2].date(): DECOY, DECOY2[2].date(): DECOY2}
 
     while d <= end:
         chosen = sorted(rng.sample(range(len(slots)), a.per_day))

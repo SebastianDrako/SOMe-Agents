@@ -11,6 +11,10 @@ from .core import Context, Menu, Option, Selector
 # --- selectors --------------------------------------------------------------
 
 SELECTORS: dict[str, dict[str, str]] = {
+    "item": {
+        "best": "The one that best matches what the user asks for.",
+        "all": "Every matching one.",
+    },
     "date": {
         "next": "The nearest one after now.",
         "last": "The most recent one before now.",
@@ -29,6 +33,8 @@ def apply_selector(selector: Selector, values: list[tuple], now: datetime):
     """values: list of (value, item). Returns the chosen (value, item), or None."""
     if not values:
         return None
+    if selector.type == "item":  # candidates arrive in relevance order
+        return values[0]
     if selector.type == "date":
         now = now.replace(tzinfo=None)
         if selector.name == "next":
