@@ -11,6 +11,7 @@ system_one:
       base_url: "https://api.subq.ai/v1"
       model: "subq-snap-1.3"
       api_key_env: "SUBQ_API_KEY"
+      max_images: 8                  # images per call (Snap 1.3 takes up to 16; 0 = none)
   thresholds:                          # one set per provider (see some_agents/engine.py for defaults)
     jev:  { REFERS_TO_PREVIOUS: 0.7, PICK_SKILL: 0.6, IS_ABOUT: 0.5 }
     snap: { REFERS_TO_PREVIOUS: 0.5, PICK_SKILL: 0.6, IS_ABOUT: 0.5 }   # Snap separates with a wide margin (see docs §17b)

@@ -53,4 +53,5 @@ def build_engine(cfg: dict, **engine_kwargs) -> Engine:
     writer_cfg = cfg.get("llm", {}).get("writer")
     if writer_cfg and "llm_write" not in engine_kwargs:
         engine_kwargs["llm_write"] = make_writer(make_llm(writer_cfg))
+    engine_kwargs.setdefault("max_images", int(prov.get("max_images", 0)))
     return Engine(client, embedder, store, skills, thresholds=thresholds, limits=cfg.get("limits"), **engine_kwargs)

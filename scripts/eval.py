@@ -1,6 +1,6 @@
-"""Run the live calendar evaluation (tests/eval/calendar_cases.yaml) against the active System One.
+"""Run a live evaluation (a YAML of conversations) against the active System One and the configured LLMs.
 
-Usage: python scripts/eval_calendar.py [--only id1,id2] [--report path.md]
+Usage: python scripts/eval.py [--cases tests/eval/calendar_cases.yaml] [--only id1,id2] [--report path.md]
 """
 
 from __future__ import annotations
@@ -41,6 +41,7 @@ def skill_none(store: Store, mid: str) -> bool:
 
 
 def title_date(events, title: str, now: datetime, which: str) -> str:
+    now = now.replace(tzinfo=None)
     ds = [e["dtstart"] for e in events if e.get("summary") == title]
     pick = min(d for d in ds if d >= now) if which == "next" else max(d for d in ds if d < now)
     return pick.date().isoformat()
@@ -65,19 +66,28 @@ def main() -> None:
     events = next(s for s in skills if s.name == "calendar").exports[0].data.events
 
     spec = yaml.safe_load(Path(a.cases).read_text(encoding="utf-8"))
-    now = datetime.fromisoformat(spec["now"])
+    now = datetime.fromisoformat(spec["now"]).astimezone()  # same form as the CLI: what the user gets is measured
     only = set(a.only.split(",")) if a.only else None
     rows, passed = [], 0
+    outbox = ROOT / "data" / "mail" / "outbox"
+    created: set = set()
 
     for case in spec["cases"]:
         if only and case["id"] not in only:
             continue
         store = Store(":memory:")
         engine = Engine(client, embedder, store, skills, thresholds=s1cfg.get("thresholds", {}).get(s1cfg["active"]),
-                        limits=cfg.get("limits"), llm_write=llm_write)
+                        limits=cfg.get("limits"), llm_write=llm_write, max_images=int(prov.get("max_images", 0)))
         ok, notes, calls, ms = True, [], 0, 0.0
         asked: list[str] = []
         current: dict = {}
+        confirmations: list[str] = []
+
+        def confirm(text):
+            confirmations.append(text)
+            return bool(current.get("confirm", False))  # nothing irreversible happens unless the case says so
+
+        engine.confirm = confirm
 
         def ask_user(question, options):
             asked.append(question)
@@ -89,6 +99,8 @@ def main() -> None:
             current.clear()
             current.update(turn)
             asked.clear()
+            confirmations.clear()
+            sent_before = set(outbox.glob("*.eml")) if outbox.exists() else set()
             t0 = time.perf_counter()
             reply = engine.handle(turn["text"], now=now)
             ms += (time.perf_counter() - t0) * 1000
@@ -110,6 +122,12 @@ def main() -> None:
                 checks.append((reply.startswith(turn["reply_starts"]), f"reply starts «{turn['reply_starts']}»"))
             if "reply_contains" in turn:
                 checks.append((turn["reply_contains"] in reply, f"reply contains «{turn['reply_contains']}»"))
+            if "outbox_new" in turn:
+                new_files = (set(outbox.glob("*.eml")) if outbox.exists() else set()) - sent_before
+                created.update(new_files)
+                checks.append((bool(new_files) == turn["outbox_new"], f"outbox_new={bool(new_files)}"))
+            if "confirm" in turn:
+                checks.append((len(confirmations) == 1, f"asked to confirm ({len(confirmations)})"))
             if "ask" in turn:
                 checks.append((len(asked) == 1, f"asked once (asked {len(asked)})"))
             elif asked:
@@ -128,6 +146,8 @@ def main() -> None:
         rows.append((case["id"], mark, calls, ms, " | ".join(notes)))
         print(f"{mark} {case['id']:<24} {calls:>2} calls {ms:>6.0f} ms  {' | '.join(notes)}", flush=True)
 
+    for f in created:  # what the evaluation "sent" is test output, not mail to keep
+        f.unlink(missing_ok=True)
     total = len(rows)
     print(f"\n{passed}/{total} passed — model {prov['model']}")
     if a.report:

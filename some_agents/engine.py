@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from typing import Callable
@@ -34,10 +35,12 @@ DEFAULT_THRESHOLDS = {
     "IS_CLUE": 0.5,
     "ANSWERS": 0.5,
     "FOLLOW": 0.5,
+    "PICK_VALUE": 0.4,
+    "PICK_ONE": 0.6,
     "PICK_FRAGMENT": 0.3,
 }
 
-DEFAULT_LIMITS = {"max_calls": 50, "max_search_iterations": 6, "max_pages": 3, "topic_candidates": 6,
+DEFAULT_LIMITS = {"max_calls": 50, "max_search_iterations": 6, "max_pages": 3, "topic_candidates": 8,
                   "reuse_ttl_minutes": 30, "max_hops": 3, "fragment_candidates": 8}
 
 
@@ -103,7 +106,8 @@ class Engine:
                  on_node: Callable[[dict], None] | None = None,
                  confirm: Callable[[str], bool] | None = None,
                  llm_write: Callable[[str, dict], str] | None = None,
-                 ask_user: Callable[[str, list[str]], tuple[int, bool]] | None = None):
+                 ask_user: Callable[[str, list[str]], tuple[int, bool]] | None = None,
+                 max_images: int = 0):
         self.s1 = system_one
         self.embedder = embedder
         self.store = store
@@ -114,11 +118,12 @@ class Engine:
         self.confirm = confirm or (lambda _msg: False)
         self.llm_write = llm_write
         self.ask_user = ask_user  # (question, option labels) -> (chosen index, remember?)
+        self.max_images = max_images  # images per System One call (0: the provider does not take images)
 
     # ------------------------------------------------------------------ public
     def handle(self, text: str, role: str = "master", now: datetime | None = None) -> str:
         mid = self.store.next_message_id()
-        ctx = Context(now=now or datetime.now().astimezone(), message_id=mid, sender_role=role,
+        ctx = Context(now=now or datetime.now().astimezone(), message_id=mid, sender_role=role, question=text,
                       last_turn=self.store.last_message(), prefs=self.store.prefs())
         for s in self.skills.values():
             ctx.services.update(s.services)
@@ -154,7 +159,20 @@ class Engine:
         ctx.update({k: v for k, v in context.items() if v is not None})
         return {"question": run.question, "context": ctx, "previous_choices": list(run.choices)}
 
-    def _ask(self, run: Run, name: str, questions: dict, state: dict) -> dict[str, Answer]:
+    def _images_for(self, items: list[Item], findings: dict) -> list[dict]:
+        """Attach the items' images (as untrusted data) and say in the findings which image belongs to which item."""
+        images, owners = [], {}
+        for it in items:
+            for data, mime in it.images:
+                if len(images) >= self.max_images:
+                    break
+                owners.setdefault(it.id, []).append(len(images))
+                images.append({"mediaType": mime, "base64": base64.b64encode(data).decode("ascii")})
+        if owners:
+            findings["images"] = {k: f"image #{', #'.join(str(i) for i in v)}" for k, v in owners.items()}
+        return images
+
+    def _ask(self, run: Run, name: str, questions: dict, state: dict, images: list | None = None) -> dict[str, Answer]:
         # A choice with a single option is not a decision: answer it here, without a call.
         local = {k: q for k, q in questions.items() if q["type"] == "choice" and len(q["criteria"]) == 1}
         if local:
@@ -171,14 +189,15 @@ class Engine:
         run.calls += 1
         if run.calls > self.limits["max_calls"]:
             raise Reply("Esto requiere más pasos de los que tengo permitidos. ¿Puedes ser más específico?")
-        res = self.s1.call(state, questions)
+        res = self.s1.call(state, questions, images or None)
         out = {k: {"probability": round(a.probability, 3), "choice": a.choice,
                    "confidence": a.confidence} for k, a in res.answers.items()}
-        self._log(run, "system_one", name, {"state": state, "questions": questions}, out, res.latency_ms, res.usage)
+        self._log(run, "system_one", name, {"state": state, "questions": questions, "images": len(images or [])},
+                  out, res.latency_ms, res.usage)
         return res.answers
 
-    def _ask_one(self, run: Run, name: str, question: dict, state: dict) -> Answer:
-        return self._ask(run, name, {name.lower(): question}, state)[name.lower()]
+    def _ask_one(self, run: Run, name: str, question: dict, state: dict, images: list | None = None) -> Answer:
+        return self._ask(run, name, {name.lower(): question}, state, images)[name.lower()]
 
     def _record(self, run: Run, menu: str, choice, reused: bool = False) -> None:
         entry = {"menu": menu, "choice": choice}
@@ -305,6 +324,8 @@ class Engine:
         tree = tree_fn()
         current = {"name": tm.param, "param_type": tm.param_type,
                    "options": {o.name: o.description for o in tree.resolve_options(ctx)}}
+        if tm.describes:
+            current["describes"] = tm.describes
         if anchored_to:
             current["reference_value"] = anchored_to  # "today/tomorrow…" are read from this value
         ans = self._ask_one(run, "ENOUGH_INFO", Q.ENOUGH_INFO(), self._state(run, current_menu=current))
@@ -358,6 +379,8 @@ class Engine:
             item = Item(id="", fields=dec["item_fields"], values={dec["type"]: value}, source_id=dec["source_id"])
             return value, item, dict(dec)
         item = src.get(dec["source_id"])
+        if item is not None and dec["type"] not in item.values and dec["type"] in src.extract_types:
+            return value, item, {**dec, "source_version": src.version()}  # extracted from content that did not go away
         if item is None or dec["type"] not in item.values:
             run.stale.add(dec["key"])
             self._log(run, "code", "stale_value", {"key": dec["key"]}, {"reason": "deleted"})
@@ -415,6 +438,8 @@ class Engine:
         """Find a typed value in the sources. Findings that name something else can be followed (multi-hop)."""
         t = tm.param_type
         current = {"name": tm.param, "param_type": t}
+        if tm.describes:
+            current["describes"] = tm.describes
 
         sel = self._ask_one(run, "PICK_SELECTOR", Q.PICK_SELECTOR(SELECTORS[t]), self._state(run, current_menu=current))
         if sel.probability < self.thr["PICK_SELECTOR"]:
@@ -434,8 +459,11 @@ class Engine:
         def established() -> list[dict]:
             return [{"found": h["fragment"], "in": h["finding"]} for h in chain]
 
+        def provides(src: Source) -> bool:  # as data, or extracted from the content on demand
+            return t in src.value_types or t in src.extract_types
+
         def gives(src: Source) -> str:
-            return f"Gives {t} values." if t in src.value_types else f"Gives only context (no {t} values)."
+            return f"Gives {t} values." if provides(src) else f"Gives only context (no {t} values)."
 
         def pick_target() -> str | None:
             left = [x for x in topics if x not in used_targets]
@@ -494,9 +522,10 @@ class Engine:
                 if chain:  # what earlier hops established, so conditions of the question can be checked
                     findings["established"] = [{"found": h["fragment"], "in": h["finding"]} for h in chain]
                 # A source that gives the value is asked "is this it?"; one that only gives context, "is this a clue?"
-                ask = ("IS_ABOUT", Q.IS_ABOUT) if t in source.value_types else ("IS_CLUE", Q.IS_CLUE)
+                ask = ("IS_ABOUT", Q.IS_ABOUT) if provides(source) else ("IS_CLUE", Q.IS_CLUE)
                 qs = {f"is_{it.id}": ask[1](it.id, target) for it in items}
-                ans = self._ask(run, ask[0], qs, self._state(run, findings=findings))
+                imgs = self._images_for(items, findings)
+                ans = self._ask(run, ask[0], qs, self._state(run, findings=findings), imgs)
                 newly = [it for it in items if ans[f"is_{it.id}"].probability >= self.thr[ask[0]]
                          and (source.id, it.source_id) not in followed]
                 for it in newly:
@@ -504,7 +533,10 @@ class Engine:
                 accepted += newly
                 self._record(run, "accepted", [it.id for it in newly])
 
-            resolvable = [it for it in accepted if t in it.values]
+            def can_give(it: Item) -> bool:
+                src = sources.get(getattr(it, "origin", source.id), source)
+                return t in it.values or t in src.extract_types
+            resolvable = [it for it in accepted if can_give(it)]
             view = {"target": target, "source": source.id, "gives": gives(source),
                     "accepted": {it.id: it.fields for it in accepted}}
             if chain:
@@ -513,7 +545,8 @@ class Engine:
             # 1. Is one of them already the answer?  2. Does one name the next thing to search?  (separate calls:
             # the second only matters if the first says no)
             if resolvable:
-                a = self._ask_one(run, "ANSWERS", Q.ANSWERS(target), self._state(run, findings=view))
+                imgs = self._images_for(resolvable, view)
+                a = self._ask_one(run, "ANSWERS", Q.ANSWERS(target), self._state(run, findings=view), imgs)
                 if a.probability >= self.thr["ANSWERS"]:
                     step = "resolve"
             if step is None and accepted and len(chain) < self.limits["max_hops"]:
@@ -542,7 +575,12 @@ class Engine:
             self._record(run, "next_step", step)
 
             if step == "resolve":
-                values = [(it.values[t], it) for it in resolvable]
+                values = []
+                for it in resolvable:
+                    src = sources.get(getattr(it, "origin", source.id), source)
+                    values += [(v, it) for v in self._values_of(run, src, it, t, goal)]
+                if t == "item" and selector.name == "best" and len({id(i) for _, i in values}) > 1:
+                    values = self._pick_one(run, values, goal)
                 chosen = apply_selector(selector, values, run.ctx.now)
                 if chosen:
                     value, item = chosen
@@ -581,6 +619,44 @@ class Engine:
             if step == "give_up" or source is None or target is None:
                 break
         raise Reply(f'No encontré "{last_target}" en las fuentes disponibles.')
+
+    def _pick_one(self, run: Run, values: list[tuple], goal: str) -> list[tuple]:
+        """Several accepted findings for one item: the System One picks; if it is not sure, the user does."""
+        by_id = {it.id: (v, it) for v, it in values}
+        items = [it for _, it in by_id.values()]
+        findings = {"trusted": False, "items": {it.id: it.fields for it in items}}
+        imgs = self._images_for(items, findings)
+        a = self._ask_one(run, "PICK_ONE", Q.PICK_ONE(goal, list(by_id)), self._state(run, findings=findings), imgs)
+        if a.probability >= self.thr["PICK_ONE"]:
+            return [by_id[a.choice]]
+        if self.ask_user:
+            labels = [" · ".join(str(v) for k, v in it.fields.items() if k in ("title", "subject", "from", "text"))[:120]
+                      for it in items]
+            idx, _ = self.ask_user("Encontré varios. ¿Cuál quieres decir?", labels)
+            self._log(run, "code", "pick_one_user", {}, {"choice": items[idx].id})
+            return [by_id[items[idx].id]]
+        return [by_id[a.choice]]
+
+    def _values_of(self, run: Run, src: Source, item: Item, t: str, goal: str) -> list:
+        """The typed value(s) an accepted item gives: from its fields, or extracted from its content on demand."""
+        if t in item.values:
+            return [item.values[t]]
+        try:
+            cands = src.extract(item, t, run.ctx)
+        except Exception as e:  # extraction is a convenience: a failure means no value, never a crash
+            self._log(run, "code", "extract_failed", {"item": item.id}, {"error": str(e)})
+            return []
+        self._log(run, "code", "extracted", {"item": item.id, "type": t},
+                  {"candidates": [{"value": v, "info": info} for v, info in cands]})
+        if len(cands) <= 1:
+            return [v for v, _ in cands]
+        labels = {(v.isoformat() if hasattr(v, "isoformat") else str(v)): (v, info) for v, info in cands}
+        a = self._ask_one(run, "PICK_VALUE", Q.PICK_VALUE(t, goal, list(labels)), self._state(
+            run, findings={"trusted": False, "item": item.fields,
+                           "candidates": {k: info for k, (_, info) in labels.items()}}))
+        if a.probability < self.thr["PICK_VALUE"]:
+            return []
+        return [labels[a.choice][0]]
 
     def _follow_finding(self, run: Run, accepted: list[Item], goal: str, used: set[str], established: list[dict]):
         """Turn an accepted finding into the next thing to search for. Returns (finding, fragment) or None.
@@ -637,8 +713,16 @@ class Engine:
             if not allowed:
                 self._log(run, "code", "permission_denied", {"flow": flow.name, "role": run.ctx.sender_role}, {})
                 raise PermissionDenied(f"{run.ctx.sender_role} cannot use {flow.name}")
-        if flow.effect == "irreversible" and not self.confirm(f"¿Confirmas {flow.name}?"):
-            raise Reply("Acción cancelada.")
+        if flow.prepare:
+            prepared = flow.prepare(run.params, run.ctx)
+            self._log(run, "flow", f"{flow.name}.prepare", {}, prepared)
+            run.params.update(prepared)
+        if flow.effect == "irreversible":
+            text = (flow.confirm or "¿Confirmas {flow}?").format(flow=flow.name, **run.params)
+            ok = self.confirm(text)
+            self._log(run, "code", "confirmation", {"flow": flow.name}, {"approved": ok})
+            if not ok:
+                raise Reply("No lo hice: no lo confirmaste.")
         data = flow.run(run.params, run.ctx)
         text = flow.response.render(data)
         self._log(run, "flow", flow.name, {"params": run.params}, {"data": data, "text": text})
@@ -736,7 +820,8 @@ class Engine:
             return "En el mensaje anterior no busqué nada: respondí con lo que me dijiste directamente."
         parts = []
         for d in searched:
-            title = d["item_fields"].get("title") or d["item_fields"].get("text", "?")
+            fields = d["item_fields"]
+            title = fields.get("title") or fields.get("subject") or fields.get("text", "?")
             part = f'tomé «{title}» ({_show_value(_load_value(d))}) buscando "{d["searched_for"]}" en {d["source"]}'
             for hop in d.get("chain") or []:
                 part += f', a partir de "{hop["fragment"]}" que encontré en {hop["source"]}'

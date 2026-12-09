@@ -47,13 +47,26 @@ def mmr(query_vec: np.ndarray, cand_vecs: np.ndarray, k: int, lam: float) -> lis
     return chosen
 
 
-def topic_candidates(question: str, embedder: Embedder, k: int = 6, lam: float = 0.75) -> list[str]:
-    grams = ngrams(question)
+def topic_candidates(question: str, embedder: Embedder, k: int = 8, lam: float = 0.75) -> list[str]:
+    """Phrases of the question (1 to 5 words) closest to it. The best phrase of every length is always kept, so a
+    short name ("clínica norte") and a long description ("cita con la dra vélez") are both choosable; MMR fills
+    the rest with diverse phrases."""
+    grams = ngrams(question, n_max=5)
     if not grams:
         return []
     vecs = embedder.embed([question] + grams, "document")
-    idx = mmr(vecs[0], vecs[1:], k, lam)
-    return [grams[i] for i in idx]
+    rel = vecs[1:] @ vecs[0]
+    best_per_size: dict[int, int] = {}
+    for i, g in enumerate(grams):
+        n = len(g.split())
+        if n not in best_per_size or rel[i] > rel[best_per_size[n]]:
+            best_per_size[n] = i
+    keep = list(best_per_size.values())
+    rest = [i for i in range(len(grams)) if i not in keep]
+    if rest and len(keep) < k:
+        sub = mmr(vecs[0], vecs[1:][rest], k - len(keep), lam)
+        keep += [rest[j] for j in sub]
+    return [grams[i] for i in sorted(keep, key=lambda i: -rel[i])]
 
 
 FRAGMENT_SIZES = {"short": (1, 2), "medium": (3, 4), "long": (5, 8)}  # the engine's cap is the "long" maximum

@@ -15,6 +15,7 @@ class Context:
 
     now: datetime
     message_id: str
+    question: str = ""  # the user's message, for flows that need the user's own words (e.g. drafting a reply)
     sender_role: str = "master"
     last_turn: dict | None = None
     prefs: dict = field(default_factory=dict)
@@ -51,6 +52,7 @@ class TypedMenu:
     param: str
     param_type: str
     next: Union["Menu", "TypedMenu", "Flow", None] = None
+    describes: str = ""  # what the value is for, e.g. "the email the user wants to reply to" (shown to the S1)
 
     @property
     def name(self) -> str:
@@ -75,6 +77,10 @@ class Flow:
     run: Callable[[dict, Context], dict]
     response: Response
     effect: Effect = "read_only"
+    # Optional: compute what the user must see before an irreversible action (e.g. a draft). Its result is merged into
+    # the params, shown with `confirm` (a template), and run() then uses it as is.
+    prepare: Callable[[dict, Context], dict] | None = None
+    confirm: str | None = None
 
 
 @dataclass
@@ -87,6 +93,7 @@ class Item:
     score: float = 0.0
     group_size: int = 1
     source_id: str = ""  # stable id inside its source (e.g. the event UID), used to revalidate and exclude
+    images: list = field(default_factory=list)  # [(bytes, mime)]: shown to the System One when it judges the item
 
 
 class Source:
@@ -94,6 +101,7 @@ class Source:
     description: str = ""
     value_types: set[str] = set()
     filterable: dict[str, str] = {}
+    extract_types: set[str] = set()  # types this source can extract from an item's content on demand (costly)
     k: int = 10
 
     def search(self, text: str, selector: "Selector | None", page: int, ctx: Context) -> tuple[list[Item], bool]:
@@ -107,6 +115,10 @@ class Source:
     def get(self, source_id: str) -> Item | None:
         """The current state of one item, or None if it no longer exists."""
         return None
+
+    def extract(self, item: Item, value_type: str, ctx: Context) -> list[tuple]:
+        """Typed values found inside an item's content: [(value, info)], info is untrusted data for context."""
+        return []
 
 
 @dataclass

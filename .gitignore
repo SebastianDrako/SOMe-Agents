@@ -224,3 +224,6 @@ __marimo__/
 
 # SOMe Agents local data
 data/
+
+# skill indexes (rebuilt from the sources)
+SOMe-Skills/*/index.db

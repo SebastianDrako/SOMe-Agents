@@ -42,7 +42,10 @@ class GemmaEmbedder:
 
     @staticmethod
     def _prefix(text: str, kind: Kind) -> str:
-        return f"task: search result | query: {text}" if kind == "query" else f"title: none | text: {text}"
+        if kind == "query":
+            return f"task: search result | query: {text}"
+        # Documents may bring their own title ("title: … | text: …"), which Gemma recommends.
+        return text if text.startswith("title: ") else f"title: none | text: {text}"
 
     def embed(self, texts: list[str], kind: Kind) -> np.ndarray:
         out = []

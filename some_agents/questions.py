@@ -189,3 +189,11 @@ def IS_SAFE(fragment_id: str) -> dict:
 def PICK_FRAGMENT(goal: str, options: list[str]) -> dict:
     return choice(f'Which fragment names what must be searched for next to find "{goal}" for the user?',
                   {o: None for o in options})
+
+
+def PICK_ONE(goal: str, options: list[str]) -> dict:
+    return choice(f'Several findings match "{goal}". Which one does the user mean?', {o: None for o in options})
+
+
+def PICK_VALUE(param_type: str, goal: str, options: list[str]) -> dict:
+    return choice(f'Which candidate {param_type} is the one the user asks for ("{goal}")?', {o: None for o in options})

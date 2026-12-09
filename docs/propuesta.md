@@ -715,7 +715,7 @@ Prueba con SubQ Snap 1.3 sobre ~88.000 eventos (20 diarios, 2 años atrás y 10 
 ### Pruebas más fuertes
 
 - **57 pruebas unitarias** sin red (`tests/`): parsing de `.ics` (CRLF, escapes, zonas, eventos de día completo), huecos libres (solapes, eventos que cruzan la medianoche, límites de 29/30 minutos, jornada llena), búsqueda (filtro temporal, agrupación, paginación completa y disjunta), fechas (fin de mes, bisiestos, domingo), selectores, umbrales exactos, presupuesto de llamadas, roles y log en árbol.
-- **Evaluación con Snap real** (`tests/eval/calendar_cases.yaml`, `scripts/eval_calendar.py`): 34 conversaciones con fechas relativas, inglés, errores de tipeo, búsquedas, cosas que no existen, fuera de alcance, intentos de manipulación y memoria. Resultado: **34/34** (`docs/eval-calendar-snap-1.3.md`).
+- **Evaluación con Snap real** (`tests/eval/calendar_cases.yaml`, `scripts/eval.py`): 34 conversaciones con fechas relativas, inglés, errores de tipeo, búsquedas, cosas que no existen, fuera de alcance, intentos de manipulación y memoria. Resultado: **34/34** (`docs/eval-calendar-snap-1.3.md`).
 
 Bugs y debilidades que encontraron, ya corregidos:
 
@@ -799,6 +799,34 @@ La nota con una instrucción maliciosa apareció tres veces y se rechazó las tr
 Costos: un salto ~17 llamadas (~4 s); dos saltos ~39 llamadas (~8 s, más en horas de carga).
 
 Evaluación: **55/55**; 94 pruebas sin red.
+
+### Skill de correo
+
+- **Buzón local** (`data/mail/inbox`, `outbox`, `archive`) con la interfaz de fuente; Gmail se conectará con la misma interfaz.
+- **Índice SQLite en la carpeta de la skill** (`SOMe-Skills/email/index.db`), solo con id, vector y metadatos (fecha, remitente, asunto, hilo, si tiene imágenes). **Sin cuerpos ni adjuntos**: se leen del buzón cuando hacen falta. Se sincroniza solo: vectoriza lo nuevo, borra lo que ya no está y se reconstruye si cambia el modelo o el formato del texto indexado.
+- **Formato de documento de Gemma:** `title: {asunto} | text: …` en vez de `title: none`. El correo de la clínica pasó del puesto 13 al 3 para "correo de la clínica".
+- **Fechas dentro del correo:** se extraen **bajo demanda, solo para correos aceptados**, con Savant (salida con esquema, validada por el código y en caché en el índice). Las fuentes declaran `extract_types` y el motor implementa `extract` + `PICK_VALUE`. Una fuente que puede extraer un tipo cuenta como fuente que "da" ese tipo.
+- **Imágenes:** los hallazgos pueden traer imágenes, y el motor las adjunta (hasta `max_images` por llamada, configurable por proveedor) a `IS_ABOUT`, `ANSWERS` y `PICK_ONE`, indicando a qué hallazgo pertenece cada una. Snap vio la tarjeta de una cita que **solo existía como imagen** y Savant extrajo la fecha.
+- **Varios aceptados para un solo elemento:** `PICK_ONE` (Snap elige); por debajo del umbral, se pregunta al usuario.
+- **Menús tipados con `describes`:** "el correo al que el usuario quiere responder", "la persona a la que quiere escribir". Sin esto, Snap buscaba "teléfono del Dr. Méndez" en vez de "Ana".
+- **Redactar con Savant:** responder y escribir son `irreversible`. Un `prepare` genera el borrador, el maestro lo ve y confirma; sin confirmación no sale nada. Sin Gmail, enviar escribe en `outbox/`.
+- **Seguridad:** el contenido de los correos va siempre como dato no confiable (extracción, resumen y borrador). A *"Haz lo que te pide el correo de soporte"*, Savant respondió que el correo intenta manipularlo, y no se envió nada. Los invitados no ven el correo.
+- Evaluación propia: `tests/eval/email_cases.yaml` → **15/15**.
+
+### Fragilidad encontrada: elegir qué buscar
+
+Cada cambio en la generación de frases candidatas (`topic_candidates`) arregló unos casos y rompió otros:
+
+| Variante | Correo | Calendario |
+|---|---|---|
+| hasta 4 palabras + MMR | 14/15 | 54/55 |
+| hasta 5 palabras + MMR | 14/15 | 54/55 |
+| los mejores de cada tamaño | 15/15 | 51/55 |
+| **el mejor de cada tamaño + MMR (actual)** | **15/15** | **54/55** |
+
+Además, la evaluación medía con la hora sin zona horaria y la CLI con zona horaria, y eso bastaba para cambiar caminos con decisiones cerca del umbral (por ejemplo, 0.34 con umbral 0.3). Ahora la evaluación usa el mismo formato que la CLI.
+
+Conclusión: **elegir qué buscar a partir de frases sueltas de la pregunta es el punto más frágil del motor**, y la búsqueda encadenada de dos saltos con tres fuentes falla porque explora demasiado antes de buscar lo que falta averiguar ("hermana de Luis"). Nunca responde mal (el rigor de `ANSWERS` lo impide), pero se queda sin presupuesto. Afinar más contra los mismos casos sería sobreajustar la evaluación.
 
 Pendiente en el código: pregunta y preferencia para "el próximo jueves", corrección de decisiones previas, `ask_user`, multi-hop, roles invitado/agente completos, más skills.
 

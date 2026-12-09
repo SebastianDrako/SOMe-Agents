@@ -1,0 +1,15 @@
+# Email skill configuration
+mailbox: "data/mail"          # local mailbox: inbox/, outbox/ (what is sent), archive/
+index_path: "index.db"        # relative to this folder: id, vector and a few metadata per email (no bodies)
+search:
+  k: 8                        # page size
+
+# System 2 for this skill (common LLM module): extracting dates from emails and drafting replies.
+llm:
+  provider: openai
+  base_url: "https://api.subq.ai/v1"
+  model: "subq-savant-1.4"
+  api_key_env: "SUBQ_API_KEY"
+  multimodal: true            # images attached to emails are sent too (e.g. an appointment card)
+  max_tokens: 2048
+  timeout_s: 90
