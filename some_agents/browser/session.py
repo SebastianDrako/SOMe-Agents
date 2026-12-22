@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import difflib
+import io
 import os
 import re
 import time
 from pathlib import Path
 
-from .translate import Action, Snapshot, _norm, build
+from .translate import Action, Snapshot, View, _norm, build
 
 HERE = Path(__file__).resolve().parent
 INIT = (HERE / "init.js").read_text(encoding="utf-8")
@@ -112,6 +113,7 @@ class Browser:
 
     def _raw(self, frame, prefix: str, depth: int = 0) -> dict:
         raw = frame.evaluate(SNAPSHOT)
+        raw["frame_texts"] = {}
 
         def fill(kids: list[dict]) -> None:
             for i, k in enumerate(kids):
@@ -121,6 +123,7 @@ class Browser:
                         child = self._element(prefix + k["id"]).content_frame()
                         p = f"{prefix}{k['id']}/"
                         sub = self._raw(child, p, depth + 1)
+                        raw["frame_texts"].update({p: sub["texts"], **sub["frame_texts"]})
                         kids[i] = {"t": "page", "kids": sub["tree"], "prefix": p, "blocked": k.get("blocked")}
                     except Exception as e:
                         kids[i] = {"t": "opaque", "kind": "iframe", "w": 0, "h": 0, "alt": str(e).splitlines()[0][:80]}
@@ -233,6 +236,29 @@ class Browser:
         self.page.keyboard.press(key)
         self._touch()
         return self._after(before)
+
+    def view(self, v: View, max_side: int = 1024) -> tuple[bytes, str]:
+        """The picture the System One chose to look at: (JPEG bytes, mime), as the engine attaches images."""
+        el = self._element(v.ref)
+        if el is None:
+            raise ActionError(f"{v.line()} is gone")
+        try:
+            el.scroll_into_view_if_needed(timeout=3000)
+            el.evaluate("""e => e.localName !== 'img' || (e.complete && e.naturalWidth) ? null
+                : new Promise(r => { e.addEventListener('load', r); e.addEventListener('error', r); setTimeout(r, 3000); })""")
+            data = el.screenshot(type="jpeg", quality=80, timeout=5000)
+        except Exception as e:
+            raise ActionError(f"could not look at {v.line()}: {str(e).splitlines()[0][:160]}") from e
+        from PIL import Image  # only needed here
+        im = Image.open(io.BytesIO(data))
+        if all(hi - lo < 8 for lo, hi in im.convert("RGB").getextrema()):  # an empty picture only invites to invent
+            raise ActionError(f"{v.line()} is blank: nothing was drawn")
+        if max(im.size) > max_side:
+            im.thumbnail((max_side, max_side))
+            out = io.BytesIO()
+            im.save(out, "JPEG", quality=80)
+            data = out.getvalue()
+        return data, "image/jpeg"
 
     def dismiss(self, how: str) -> Snapshot:
         """Try to close the dialog on top. It may do nothing (see `changed`)."""

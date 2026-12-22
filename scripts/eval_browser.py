@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import argparse
+import io
 import os
 import sys
 import time
@@ -15,6 +16,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import yaml
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "tests" / "browser")]
@@ -75,6 +77,26 @@ def run_step(b: Browser, st: dict) -> None:
                 raise Failed(f"refused without the real reason: {e}")
             return
         raise Failed(f"{arg} should have been refused")
+    elif kind == "blank":
+        try:
+            b.view(snap.find_views(arg)[0])
+        except ActionError as e:
+            if "blank" in str(e):
+                return
+        raise Failed(f"{arg} is blank and it was not said")
+    elif kind == "no_view" and snap.find_views(arg):
+        raise Failed(f"offered to look at {arg}")
+    elif kind == "view":
+        found = snap.find_views(arg)
+        if len(found) != 1:
+            raise Failed(f"{len(found)} images fit {arg}: {[v.line() for v in snap.views][:4]}")
+        im = Image.open(io.BytesIO(b.view(found[0])[0])).convert("RGB")
+        rgb = im.getpixel((im.width // 2, im.height // 2))
+        want = {"red": 0, "green": 1, "blue": 2}.get(st["colour"])
+        if want is None and len(im.getcolors(1 << 24)) < 20:
+            raise Failed("the picture came back blank")
+        if want is not None and not (rgb[want] > 200 and sum(rgb) - rgb[want] < 80):
+            raise Failed(f"expected {st['colour']}, the picture shows {rgb}")
     elif kind == "dismiss":
         if arg not in b.last.dismiss:
             raise Failed(f"closing with {arg} is not offered")

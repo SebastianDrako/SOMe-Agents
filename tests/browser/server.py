@@ -60,6 +60,10 @@ class Handler(SimpleHTTPRequestHandler):
             return self._send([f"Fila {n * 10 + i}" + (" Bogotá 14 mar 2027" if n * 10 + i == 34 else "") for i in range(10)])
         if u.path == "/frag/dates":
             return self._send("<p>Bogotá 14 mar 2027 <button onclick=\"window.__did='htmx'\">Comprar</button></p>", html)
+        if u.path.startswith("/color/"):
+            c = Path(u.path).stem
+            return self._send(f'<svg xmlns="http://www.w3.org/2000/svg" width="200" height="150"><rect width="200" height="150" fill="#{c}"/><rect width="20" height="20" fill="#fff"/></svg>',
+                              "image/svg+xml")
         if u.path == "/error500":
             return self._send("<h1>Error interno</h1><a href='/semantic.html'>Volver al inicio</a>", html, 500)
         if u.path == "/blank":

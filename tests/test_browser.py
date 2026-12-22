@@ -11,9 +11,9 @@ import yaml
 from some_agents.browser.translate import build
 
 ROOT = Path(__file__).resolve().parent.parent
-CASES = {c["id"]: c for f in ("browser_cases", "browser_modal_cases")
+CASES = {c["id"]: c for f in ("browser_cases", "browser_modal_cases", "browser_image_cases")
          for c in yaml.safe_load((ROOT / f"tests/eval/{f}.yaml").read_text(encoding="utf-8"))}
-NO_BUILD = ["semantic", "div_soup", "traps", "visual_columns", "cookie_wall", "rerender", "dead_button", "closed_shadow",
+NO_BUILD = ["v_posters", "v_frame", "v_covered", "v_canvas", "semantic", "div_soup", "traps", "visual_columns", "cookie_wall", "rerender", "dead_button", "closed_shadow",
             "iframes", "canvas_app", "app_shell", "error500", "m_nested", "m_late", "m_outside", "m_iframe", "m_partial", "m_toast"]
 
 

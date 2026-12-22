@@ -1,0 +1,15 @@
+# Choosing which image to look at. view: exactly one image fits the terms; colour: what the picture that comes back
+# really shows, so that a right choice with the wrong crop also fails.
+- {id: v_posters, group: images, steps: [{view: [Bogotá, 14 mar 2027], colour: red}, {view: [Quito], colour: blue}]}
+- {id: v_loose, group: images, steps: [{view: [Lima], colour: green}, {view: [Quito], colour: blue}]}
+- {id: v_alt, group: images, steps: [{view: [Afiche de la gira en Bogotá, Movistar Arena], colour: red}, {no_view: [logo]}, {see: [Mapa del recinto, did not load]}, {no_view: [Mapa del recinto]}]}
+- {id: v_background, group: images, steps: [{view: [Gira 2027], colour: blue}]}
+- {id: v_link, group: images, steps: [{view: [Lima], colour: green}, {click: [Lima], role: link}]}
+- {id: v_lazy, group: images, steps: [{view: [Plano de la sala], colour: green}]}
+- {id: v_frame, group: images, steps: [{view: [Programa], colour: red}]}
+- {id: v_covered, group: images, steps: [{no_view: [Afiche]}, {click: [Cerrar]}, {view: [Afiche], colour: red}]}
+- {id: v_canvas, url: /canvas_app.html, group: images, steps: [{view: [canvas], colour: any}]}
+- {id: v_chart, url: /chart.html, group: images, steps: [{view: [canvas, Ventas], colour: any}]}
+- {id: v_three, url: /three.html, group: images, steps: [{view: [canvas], colour: any}]}
+- {id: v_d3, url: /d3.html, group: images, steps: [{view: [drawing], colour: any}]}
+- {id: v_blank, group: images, steps: [{blank: [Ventas]}]}

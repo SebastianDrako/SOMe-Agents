@@ -47,6 +47,24 @@ class Action:
 
 
 @dataclass
+class View:
+    """Something drawn that can be looked at. The System One chooses which one; the code takes the picture."""
+    ref: str
+    kind: str                # image | background image | drawing | canvas | video
+    name: str
+    width: int
+    height: int
+    context: str = ""        # what it is next to
+    hint: str = ""
+    blocked: bool = False
+    box: list[int] = field(default_factory=list)
+
+    def line(self) -> str:
+        what = f' "{self.name}"' if self.name else f" (file: {self.hint})" if self.hint else ""
+        return f"[{self.ref}] view {self.kind}{what} {self.width}x{self.height}" + (f" — next to: {self.context}" if self.context else "")
+
+
+@dataclass
 class Snapshot:
     url: str
     title: str
@@ -60,6 +78,7 @@ class Snapshot:
     stats: dict
     dismiss: list[str] = field(default_factory=list)   # ways to try to close the dialog on top: "escape", "outside"
     outside: list[float] | None = None                 # where to click for "outside"
+    views: list[View] = field(default_factory=list)
 
     def text(self, max_chars: int | None = None) -> str:
         head = [f"PAGE {self.title!r} {self.url}"] + [f"! {p}" for p in self.problems]
@@ -72,6 +91,10 @@ class Snapshot:
         want = [_norm(t) for t in terms]
         return [a for a in self.actions if not a.blocked and (role is None or a.role == role)
                 and all(w in _norm(a.line().split("] ", 1)[1]) for w in want)]
+
+    def find_views(self, terms: list[str]) -> list[View]:
+        want = [_norm(t) for t in terms]
+        return [v for v in self.views if not v.blocked and all(w in _norm(v.line().split("] ", 1)[1]) for w in want)]
 
     def has(self, terms: list[str]) -> bool:
         want = [_norm(t) for t in terms]
@@ -95,6 +118,7 @@ class _Builder:
         self.units: list[str] = []
         self.actions: list[Action] = []
         self.opaque: list[str] = []
+        self.views: list[View] = []
 
     @staticmethod
     def _texts(kids: list[dict]) -> list[str]:
@@ -113,7 +137,7 @@ class _Builder:
     @staticmethod
     def _rest(kids: list[dict]) -> list[dict]:
         """What is still to be written after the texts of a block were joined in one line: everything but text."""
-        return [y for k in kids for y in ([k] if k["t"] in ("act", "opaque", "page") else _Builder._rest(k.get("kids", [])))]
+        return [y for k in kids for y in ([k] if k["t"] in ("act", "opaque", "page", "view") else _Builder._rest(k.get("kids", [])))]
 
     def add(self, kids: list[dict], depth: int, around: list[str], prefix: str) -> None:
         pad = "  " * depth
@@ -134,6 +158,10 @@ class _Builder:
                 note = f"[{k['kind']} {k['w']}x{k['h']}: drawn, its content cannot be read{'; ' + k['alt'] if k.get('alt') else ''}]"
                 self.opaque.append(k["kind"])
                 self._emit(pad, note)
+            elif t == "view":
+                v = View(prefix + k["id"], k["kind"], k["name"], k["w"], k["h"], self._context(k, around), k["hint"], k["blocked"], k["box"])
+                self.views.append(v)
+                self.lines.append(v)
             elif t == "act":
                 ctx = ([k["col"]] if k.get("col") else []) + around + ([] if around else (recent[-3:] or ([heading] if heading else [])))
                 a = Action(ref=prefix + k["id"], role=k["role"], name=k["name"], context=self._context(k, ctx),
@@ -172,11 +200,13 @@ class _Builder:
                     self.add(inner, depth + (1 if flat else 0), own + around if card else around, prefix)
             elif t == "page":
                 self._emit(pad, "<frame>")
-                n = len(self.actions)
+                n, m = len(self.actions), len(self.views)
                 self.add(k["kids"], depth + 1, [], k["prefix"])
                 if k.get("blocked"):  # a page inside does not know what its parent put on top
                     for a in self.actions[n:]:
                         a.blocked = True
+                    for v in self.views[m:]:
+                        v.blocked = True
 
     def _title(self, inner: list[dict], own: list[str]) -> list[str]:
         """What identifies a long card: its heading or its first link. Nothing if it is really a list of cards."""
@@ -209,7 +239,21 @@ class _Builder:
         if s.strip("- "):
             self.units.append(s)
 
-    def tell_apart(self, texts: list[tuple[str, list[int]]]) -> None:
+    def place(self, texts_of) -> None:
+        """Pictures outside a card are described by the texts drawn nearest to them."""
+        for v in self.views:
+            if v.context:
+                continue
+            x, y, w, h = v.box
+            near = []
+            for s, b in texts_of(v.ref):
+                dx, dy = max(b[0] - x - w, x - b[0] - b[2], 0), max(b[1] - y - h, y - b[1] - b[3], 0)
+                if dx + dy < 150:
+                    near.append((dx + dy, s))
+            near.sort(key=lambda p: p[0])
+            v.context = self._context({"name": v.name}, [s for d, s in near if d <= near[0][0] + 40][:3])  # not the caption of its neighbour
+
+    def tell_apart(self, texts_of) -> None:
         """Actions that read the same get the texts drawn on their own row (columns, free layouts)."""
         groups: dict[str, list[Action]] = {}
         for a in self.actions:
@@ -219,7 +263,7 @@ class _Builder:
                 continue
             for a in same:
                 x, y, w, h = a.box
-                row = [(abs(b[0] - x), s) for s, b in texts
+                row = [(abs(b[0] - x), s) for s, b in texts_of(a.ref)
                        if b[1] < y + h * 0.75 and b[1] + b[3] > y + h * 0.25 and _norm(s) != _norm(a.name)]
                 near = [s for _, s in sorted(row, key=lambda p: p[0])[:4]]
                 if near:
@@ -228,7 +272,7 @@ class _Builder:
             if a.context or not a.role.startswith("clickable") or a.box[2] > 120:
                 continue
             x, y, w, h = a.box
-            col = [(abs(b[1] - y), s) for s, b in texts if b[0] + b[2] / 2 > x and b[0] + b[2] / 2 < x + w and _norm(s) != _norm(a.name)]
+            col = [(abs(b[1] - y), s) for s, b in texts_of(a.ref) if b[0] + b[2] / 2 > x and b[0] + b[2] / 2 < x + w and _norm(s) != _norm(a.name)]
             a.context = self._context({"name": a.name}, [s for _, s in sorted(col, key=lambda p: p[0])[:2]])
 
 
@@ -248,12 +292,17 @@ def build(raw: dict, problems: list[str]) -> Snapshot:
     b.add(raw["tree"], 0, [], "")
     if len(b.actions) != len(b._acts(raw["tree"])):  # losing something silently is the worst thing a translator can do
         problems.append(f"translation_incomplete: {len(b._acts(raw['tree'])) - len(b.actions)} actions were read but not written")
-    b.tell_apart([(s, r) for s, r in raw.get("texts", [])])
+    texts = {"": raw.get("texts", []), **raw.get("frame_texts", {})}  # each frame has its own coordinates
+
+    def texts_of(ref: str) -> list:
+        return texts.get(ref[: ref.rfind("/") + 1], [])
+    b.tell_apart(texts_of)
+    b.place(texts_of)
     lines, hidden = [], 0
     for x in b.lines:
-        if isinstance(x, Action):
+        if isinstance(x, (Action, View)):
             if x.blocked:
-                hidden += 1
+                hidden += isinstance(x, Action)
                 continue
             lines.append("    " + x.line())
             b.units.append(x.line().split("] ", 1)[1])
@@ -270,4 +319,4 @@ def build(raw: dict, problems: list[str]) -> Snapshot:
     dialog = raw.get("dialog")
     outside = dialog["outside"] if dialog else None
     return Snapshot(raw["url"], raw["title"], lines, b.units, b.actions, problems, b.opaque, raw["scrollers"], data, raw["stats"],
-                    (["escape"] + (["outside"] if outside else [])) if dialog else [], outside)
+                    (["escape"] + (["outside"] if outside else [])) if dialog else [], outside, b.views)

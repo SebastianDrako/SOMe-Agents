@@ -8,6 +8,14 @@
   const box = el => el.getBoundingClientRect();
   const parentOf = el => el.assignedSlot || el.parentElement || (el.getRootNode() instanceof ShadowRoot ? el.getRootNode().host : null);
   const contains = (a, b) => { for (let e = b; e; e = parentOf(e)) if (e === a) return true; return false; };
+  const VIEW = 6400;  // px² from which a picture is worth looking at (80x80); smaller ones are icons
+  const pictures = [];
+  function view(el, kind, r, out, name) {
+    if (pictures.includes(el)) return;
+    pictures.push(el);
+    out.push({ t: "view", id: idOf(el), kind, name: name || "", hint: name ? "" : hintOf(el), w: Math.round(r.width), h: Math.round(r.height),
+      blocked: !!covered(el)?.all, box: [r.left + scrollX, r.top + scrollY, r.width, r.height].map(Math.round) });
+  }
   const kids = el => {
     const root = el.shadowRoot || S?.closed.get(el);
     if (root) return [...root.childNodes];
@@ -129,8 +137,8 @@
   const JUNK = /^(icon|icons|ico|btn|button|svg|img|image|fa|fas|far|fab|bi|mi|css|js|is|has|the|a|div|span|link|item|wrapper|container|outline|solid|gif|png|jpg|jpeg|webp|material|symbols?|[a-z]?\d+|.)$/i;
   function hintOf(el) {  // a probable name from what developers leave around
     const got = [];
-    const push = s => { for (const w of (s || "").split(/[^\p{L}\p{N}]+|(?<=\p{Ll})(?=\p{Lu})/u)) if (w && !JUNK.test(w) && !/\d{3,}/.test(w) && !got.includes(w.toLowerCase())) got.push(w.toLowerCase()); };
-    const file = u => push((u || "").split(/[?#]/)[0].split("/").pop());
+    const push = s => { for (const w of (s || "").split(/[^\p{L}\p{N}]+|(?<=\p{Ll})(?=\p{Lu})/u)) if (w && !JUNK.test(w) && !/\d{3,}/.test(w) && !(w.length > 6 && /\d/.test(w) && /\p{L}/u.test(w)) && !got.includes(w.toLowerCase())) got.push(w.toLowerCase()); };
+    const file = u => /^(data|blob):/.test(u || "") || push((u || "").split(/[?#]/)[0].split("/").pop());
     const raw = s => { s = clean(s); if (s && s.length < 40 && !got.includes(s)) got.push(s); };
     const look = e => {
       push(e.getAttribute("title")); if (/^(input|select|textarea)$/.test(e.localName)) raw(e.getAttribute("name")); else push(e.getAttribute("name")); push(e.id);
@@ -330,21 +338,25 @@
       if (seen(el, r0, clip) && r0.width * r0.height > 2500) {
         const alt = clean(el.getAttribute("aria-label") || el.textContent);
         out.push({ t: "opaque", kind: el.localName, w: Math.round(r0.width), h: Math.round(r0.height), alt });
+        if (el.localName !== "embed" && el.localName !== "object") view(el, el.localName, r0, out, alt);  // the PDF viewer draws nothing here
         if (r) action(el, r, out, clip);
       }
       return;
     }
     if (el.localName === "img" && !r) {
       if (seen(el, r0, clip)) {
-        if (el.alt) out.push({ t: "text", s: `[image: ${clean(el.alt)}]` });
+        const failed = el.complete && !el.naturalWidth && el.getAttribute("src");
+        if (failed && (el.alt || r0.width * r0.height > VIEW)) out.push({ t: "text", s: `[image that did not load: ${clean(el.alt) || hintOf(el)}]` });
+        else if (r0.width * r0.height > VIEW) view(el, "image", r0, out, clean(el.alt));
+        else if (el.alt) out.push({ t: "text", s: `[image: ${clean(el.alt)}]` });
         else if (r0.width * r0.height < 4000 && hintOf(el)) out.push({ t: "text", s: `[icon: ${hintOf(el)}]` });
-        else if (r0.width * r0.height > 40000) out.push({ t: "opaque", kind: "image", w: Math.round(r0.width), h: Math.round(r0.height), alt: hintOf(el) });
       }
       return;
     }
     if (el.localName === "svg" && !r && seen(el, r0, clip)) {  // a drawing with a name says something (a tick, a flag)
       const label = clean(el.getAttribute("aria-label") || el.querySelector(":scope > title")?.textContent);
-      if (label) out.push({ t: "text", s: `[image: ${label}]` });
+      if (r0.width * r0.height > VIEW) view(el, "drawing", r0, out, label);
+      else if (label) out.push({ t: "text", s: `[image: ${label}]` });
     }
     // --- actions
     if (r && !inAct) {
@@ -374,6 +386,8 @@
     if (zone) { node = { t: "zone", kind: zone, label: clean(el.getAttribute("aria-label") || (el.localName === "fieldset" ? textOf(el.querySelector("legend") || el).slice(0, 80) : "")), kids: [] }; target = node.kids; }
     else if (heading) { node = { t: "heading", kids: [] }; target = node.kids; }
     if (!inline) target.push({ t: "br" });
+    if (r0 && r0.width * r0.height > VIEW && el !== document.body && el !== document.documentElement && /url\(/.test(c.backgroundImage)
+        && c.backgroundRepeat !== "repeat-x" && c.backgroundRepeat !== "repeat-y" && seen(el, r0, clip)) view(el, "background image", r0, target, "");
 
     if (r0 && !el.childNodes.length && !words(el).match(/spinner/) && r0.width > 4 && r0.width < 40 && r0.height < 40 && seen(el, r0, clip)) {
       const col = colourName(c.backgroundColor); if (col) target.push({ t: "text", s: `[${col} mark]` });
@@ -434,6 +448,10 @@
     if (!shown) { stats.hidden++; return; }
     stats.actions++;
     out.push({ t: "act", el, via, r, rect, card: !!card });
+    if (!card && !el.closest("svg")) for (const p of el.querySelectorAll("img,canvas,svg")) {  // the picture inside a link
+      const b = box(p);
+      if (b.width * b.height > VIEW && seen(p, b, clip) && !(p.localName === "img" && p.complete && !p.naturalWidth)) view(p, { img: "image", svg: "drawing" }[p.localName] || p.localName, b, out, clean(p.alt || ""));
+    }
     if (!card) { const s = textOf(el); if (s) texts.push({ s, r: rect, act: true }); }
   }
 
