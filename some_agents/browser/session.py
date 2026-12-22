@@ -1,0 +1,258 @@
+"""Opens pages, waits for them to settle, translates them and performs the chosen action (Playwright, Chromium)."""
+
+from __future__ import annotations
+
+import difflib
+import os
+import re
+import time
+from pathlib import Path
+
+from .translate import Action, Snapshot, _norm, build
+
+HERE = Path(__file__).resolve().parent
+INIT = (HERE / "init.js").read_text(encoding="utf-8")
+SNAPSHOT = (HERE / "snapshot.js").read_text(encoding="utf-8")
+BUSY = """() => { const S = window.__some; if (!S || !document.body) return {ready: false, quiet: 0, pending: 0, loading: true};
+  const empty = !document.body.innerText.trim() && !document.querySelector('canvas,embed,object,iframe,img,svg,input,button') && !document.querySelector('body *')?.shadowRoot;
+  const load = [...document.querySelectorAll('[aria-busy=true],[class*=spinner i],[class*=skeleton i],[class*=loading i],progress:not([value])')]
+    .some(e => e.checkVisibility({visibilityProperty: true, opacityProperty: true}) && e.localName !== 'html' && e.localName !== 'body'
+      && (e.getBoundingClientRect().height > 0 || e.className.toString().match(/spinner/i)) && e.innerText?.length < 60);
+  return {ready: document.readyState === 'complete', quiet: performance.now() - S.lastChange, pending: S.pending, loading: load || empty}; }"""
+
+
+class ActionError(RuntimeError):
+    """The action could not be performed; nothing is known to have changed."""
+
+
+class Browser:
+    def __init__(self, settle_ms: int = 350, max_wait_ms: int = 6000, headless: bool = True, executable: str | None = None):
+        from playwright.sync_api import sync_playwright
+        self.settle_ms, self.max_wait_ms = settle_ms, max_wait_ms
+        self._pw = sync_playwright().start()
+        exe = executable or os.environ.get("SOME_CHROMIUM")
+        self._browser = self._pw.chromium.launch(headless=headless, executable_path=exe)
+        self._ctx = self._browser.new_context(viewport={"width": 1280, "height": 900}, locale="es-CO")
+        self._ctx.add_init_script(INIT)
+        self.page = None
+        self._events: list[str] = []
+        self._status: int | None = None
+        self._timed_out = False
+        self.last: Snapshot | None = None
+        self.added: list[str] = []
+        self.removed: list[str] = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def close(self) -> None:
+        self._browser.close()
+        self._pw.stop()
+
+    # ------------------------------------------------------------------ pages
+    def _attach(self, page) -> None:
+        self.page = page
+        page.on("pageerror", lambda e: self._events.append(f"js_error: {str(e)[:120]}"))
+        page.on("dialog", self._on_dialog)
+        page.on("response", self._on_response)
+        self._code: set = set()  # scripts and styles on their way: modules load more modules
+        page.on("request", lambda r: self._code.add(r) if r.resource_type in ("script", "stylesheet") else None)
+        page.on("requestfinished", lambda r: self._code.discard(r))
+        page.on("requestfailed", lambda r: self._code.discard(r))
+
+    def _on_dialog(self, d) -> None:
+        self._events.append(f'dialog: {d.type} "{d.message[:200]}" (dismissed)')  # never accepted without being asked
+        d.dismiss()
+
+    def _on_response(self, r) -> None:
+        try:
+            if r.request.is_navigation_request() and r.frame == self.page.main_frame:
+                self._status = r.status
+        except Exception:
+            pass
+
+    def open(self, url: str) -> Snapshot:
+        self._events, self._status = [], None
+        if self.page is None:
+            self._attach(self._ctx.new_page())
+        try:
+            self.page.goto(url, wait_until="commit", timeout=20000)
+        except Exception as e:
+            self._events.append(f"navigation_failed: {str(e).splitlines()[0][:160]}")
+        return self._look()
+
+    def back(self) -> Snapshot:
+        self.page.go_back(wait_until="commit")
+        return self._look()
+
+    # ------------------------------------------------------------------ settle and translate
+    def settle(self) -> None:
+        """Wait until the page is quiet: no changes, no requests, no loading signs. With a limit: some never are."""
+        end = time.monotonic() + self.max_wait_ms / 1000
+        self._timed_out = False
+        calm = 0.0  # since when everything but a loading sign is quiet: some signs are decoration
+        while time.monotonic() < end:
+            try:
+                s = self.page.evaluate(BUSY)
+                if s["ready"] and s["quiet"] >= self.settle_ms and not s["pending"] and not self._code:
+                    if not s["loading"]:
+                        return
+                    calm = calm or time.monotonic()
+                    if time.monotonic() - calm > 2.5:
+                        break
+                else:
+                    calm = 0.0
+            except Exception:
+                pass  # navigating
+            self.page.wait_for_timeout(50)
+        self._timed_out = True
+
+    def _raw(self, frame, prefix: str, depth: int = 0) -> dict:
+        raw = frame.evaluate(SNAPSHOT)
+
+        def fill(kids: list[dict]) -> None:
+            for i, k in enumerate(kids):
+                if k["t"] == "frame" and depth < 4:
+                    kids[i] = {"t": "page", "kids": [], "prefix": prefix}
+                    try:
+                        child = self._element(prefix + k["id"]).content_frame()
+                        p = f"{prefix}{k['id']}/"
+                        sub = self._raw(child, p, depth + 1)
+                        kids[i] = {"t": "page", "kids": sub["tree"], "prefix": p}
+                    except Exception as e:
+                        kids[i] = {"t": "opaque", "kind": "iframe", "w": 0, "h": 0, "alt": str(e).splitlines()[0][:80]}
+                elif "kids" in k:
+                    fill(k["kids"])
+        fill(raw["tree"])
+        return raw
+
+    def snapshot(self) -> Snapshot:
+        for attempt in range(3):
+            try:
+                raw = self._raw(self.page.main_frame, "")
+                break
+            except Exception:  # the page navigated while being read
+                if attempt == 2:
+                    raise
+                self.settle()
+        problems = list(self._events)
+        if self._status and self._status >= 400:
+            problems.append(f"http_{self._status}")
+        if self._timed_out:
+            problems.append("still_loading: the page never became quiet")
+        snap = build(raw, problems)
+        if not snap.units and not snap.actions:
+            snap.problems.append("empty: nothing visible on the page")
+        return snap
+
+    def _look(self) -> Snapshot:
+        self.settle()
+        self.last = self.snapshot()
+        return self.last
+
+    # ------------------------------------------------------------------ act
+    def _element(self, ref: str):
+        frame = self.page.main_frame
+        *frames, eid = ref.split("/")
+        js = "id => window.__some.els.get(id)?.deref() ?? null"
+        for f in frames:
+            frame = frame.evaluate_handle(js, f).as_element().content_frame()
+        return frame.evaluate_handle(js, eid).as_element()
+
+    def _relocate(self, a: Action) -> Action:
+        """The page may have redrawn since it was read: the same element can now mean something else."""
+        now = self.snapshot()
+
+        def score(b: Action) -> float:
+            if b.role != a.role or b.blocked:
+                return 0.0
+            return difflib.SequenceMatcher(None, _norm(f"{a.name or a.hint} {a.context}"), _norm(f"{b.name or b.hint} {b.context}")).ratio()
+        same = next((b for b in now.actions if b.ref == a.ref), None)
+        if same and score(same) > 0.999:
+            return same
+        ranked = sorted(now.actions, key=lambda b: (score(b), b.ref == a.ref), reverse=True)
+        if not ranked or score(ranked[0]) < 0.6:
+            raise ActionError(f"{a.line()} is no longer on the page")
+        if len(ranked) > 1 and ranked[0].ref != a.ref and score(ranked[1]) == score(ranked[0]):
+            raise ActionError(f"{a.line()} changed and several actions look like it now")
+        return ranked[0]
+
+    def act(self, a: Action, kind: str = "click", value: str | None = None) -> Snapshot:
+        before = self.last or self.snapshot()
+        a = self._relocate(a)
+        for _ in range(10):  # server-rendered pages show buttons before their JavaScript arrives
+            if "no handler" not in a.state:
+                break
+            self.page.wait_for_timeout(200)
+            a = self._relocate(a)
+        if "disabled" in a.state:
+            raise ActionError(f"{a.line()} is disabled")
+        self._events = []
+        el = self._element(a.ref)
+        if el is None:
+            raise ActionError(f"{a.line()} is gone")
+        tabs = len(self._ctx.pages)
+        try:
+            if kind == "click":
+                (self._element(a.via) if a.via else el).click(timeout=4000)
+            elif kind == "hover":
+                el.hover(timeout=4000)
+            elif kind == "select":
+                el.select_option(label=value, timeout=4000)
+            elif kind == "fill":
+                if a.role == "slider":
+                    el.evaluate("""(e, v) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(e, v);
+                        e.dispatchEvent(new Event('input', {bubbles: true})); e.dispatchEvent(new Event('change', {bubbles: true})); }""", value)
+                else:
+                    el.fill("", timeout=4000)
+                    el.type(value, delay=15)
+            else:
+                raise ValueError(kind)
+        except ValueError:
+            raise
+        except Exception as e:
+            raise ActionError(f"{kind} on {a.line()} failed: {str(e).splitlines()[0][:160]}") from e
+        self._touch()
+        if len(self._ctx.pages) > tabs:
+            self._attach(self._ctx.pages[-1])
+        return self._after(before)
+
+    def press(self, key: str) -> Snapshot:
+        """A key on the focused field (Enter to search)."""
+        before = self.last or self.snapshot()
+        self._events = []
+        self.page.keyboard.press(key)
+        self._touch()
+        return self._after(before)
+
+    def _touch(self) -> None:
+        """The quiet period starts at the action, not at the last change before it."""
+        self.page.wait_for_timeout(60)
+        try:
+            self.page.evaluate("() => { if (window.__some) window.__some.lastChange = performance.now() }")
+        except Exception:
+            pass  # navigating
+
+    def scroll(self, sid: str = "page", amount: float = 0.8) -> Snapshot:
+        before = self.last or self.snapshot()
+        if sid == "page":
+            self.page.evaluate("k => window.scrollBy(0, innerHeight * k)", amount)
+        else:
+            self._element(sid).evaluate("(e, k) => e.scrollBy(0, e.clientHeight * k)", amount)
+        self._touch()
+        return self._after(before)
+
+    def _after(self, before: Snapshot) -> Snapshot:
+        now = self._look()
+        strip = lambda s: re.sub(r"\[[\w/]+\] ", "", s.strip())  # noqa: E731
+        old, new = [strip(x) for x in before.lines], [strip(x) for x in now.lines]
+        self.added = [x for x in new if x not in old]
+        self.removed = [x for x in old if x not in new]
+        return now
+
+    @property
+    def changed(self) -> bool:
+        return bool(self.added or self.removed)

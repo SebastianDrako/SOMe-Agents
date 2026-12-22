@@ -1,0 +1,1 @@
+<!doctype html><html lang="es"><meta charset="utf-8"><title>api_flaky</title><body><div id=o>Cargando…</div><script>const go=()=>fetch("/api/flaky").then(r=>{if(!r.ok)throw 1;return r.json()}).then(d=>o.textContent=d.map(s=>s.city+" "+s.date).join(" | ")).catch(()=>{o.innerHTML="No pudimos cargar las fechas <a onclick=go()>Reintentar</a>"});go()</script></body></html>

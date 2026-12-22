@@ -1,0 +1,13 @@
+# Written after the translator was frozen; docs/eval-browser.md reports the score of the first attempt.
+- {id: h_petite, group: heldout, steps: [{click: [Sumar]}, {see: [Boletas 1]}]}
+- {id: h_hyperapp, group: heldout, steps: [{click: [Abrir taquilla]}, {see: ["Estado: Abierto"]}]}
+- {id: h_backbone, group: heldout, steps: [{click: [Apartar, Bogotá]}, {truth: "__did=='Bogotá'"}]}
+- {id: h_flatpickr, group: heldout, steps: [{click: [Día], role: textbox}, {click: ["14"]}, {truth: "__did=='2027-03-14'"}]}
+- {id: h_quill, group: heldout, steps: [{fill: [Cuéntanos], value: hola}, {click: [Publicar]}, {truth: "__did=='hola'"}]}
+- {id: h_swiper, group: heldout, steps: [{absent: [Lima]}, {click: [next]}, {see: [Lima]}]}
+- {id: h_dl, group: heldout, steps: [{see: [Ciudad, Bogotá]}, {see: [Fecha, 14 mar 2027]}]}
+- {id: h_flat, group: heldout, steps: [{click: [Comprar, Lima]}, {truth: "__did==2"}]}
+- {id: h_matrix, group: heldout, steps: [{click: ["$200", Bogotá, Platea]}, {truth: "__did=='bp'"}]}
+- {id: h_sticky, group: heldout, steps: [{click: ["2"]}, {truth: "__did==2"}]}
+- {id: h_drag, group: heldout, steps: [{see: [draggable]}]}
+- {id: h_grid_nohead, group: heldout, steps: [{see: [Bogotá, Disponible]}, {see: [Lima, agotado]}]}

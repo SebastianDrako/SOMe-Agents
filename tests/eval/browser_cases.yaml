@@ -1,0 +1,88 @@
+# Browser translator cases. No model takes part: a "perfect decider" looks for the action it needs in the translated
+# text. A step fails if the action is missing, or if several actions fit and nothing tells them apart.
+#
+# see / absent:  every term must appear together in one line or card of the translation / in none
+# click / hover / fill / select / scroll: the action whose own line holds every term (exactly one)
+# truth:         JavaScript evaluated in the page: what really happened, independent of the translation
+# problem / opaque: what the translator must admit it could not read or what went wrong
+# changed:       terms that the last action added    unchanged: the last action did nothing
+
+# ---------------------------------------------------------------- well made
+- {id: semantic, group: good, steps: [{see: [Bogotá, 14 mar 2027, Disponible]}, {see: [Comprar, Medellín, disabled]}, {click: [Comprar, Bogotá]}, {truth: "__did=='bogota'"}]}
+- {id: table_good, group: good, steps: [{see: ["Ciudad: Bogotá", "Fecha: 14 mar 2027", "Preventa: Sí"]}, {click: [Boletas, Quito]}, {truth: "__did=='quito'"}]}
+- {id: form_good, group: good, steps: [{fill: [Nombre completo], value: Ana}, {select: [Ciudad], value: Bogotá}, {click: [Platea, Localidad]}, {click: [Acepto los términos]}, {fill: [Boletas], value: "2"}, {click: [Solicitar]}, {see: [Solicitud enviada]}, {truth: "__did.n=='Ana'&&__did.c=='Bogotá'&&__did.l=='p'&&__did.ok=='1'&&__did.k=='2'"}]}
+- {id: native, group: good, steps: [{absent: [El 14 mar 2027]}, {click: [Colombia]}, {see: [El 14 mar 2027, Bogotá]}, {click: [Precios]}, {see: ["450.000"]}, {click: [Ver sala]}, {see: [Movistar Arena]}, {click: [Cerrar]}, {truth: "__did=='closed'"}]}
+- {id: jsonld, group: good, steps: [{see: [Los Ejemplo en Bogotá, "2027-03-14", Movistar Arena]}]}
+- {id: bootstrap, group: good, steps: [{click: [Bogotá, collapsed]}, {see: [puertas 6 p. m.]}, {click: [Comprar boletas]}, {changed: [Cuántas boletas]}, {click: [Dos boletas]}, {truth: "__did=='ok'"}]}
+# ---------------------------------------------------------------- badly made
+- {id: div_soup, group: bad, steps: [{see: [Bogotá, 14 mar 2027]}, {click: [Comprar, Bogotá]}, {truth: "__did=='bogota'"}]}
+- {id: div_delegated, group: bad, steps: [{click: [Comprar, Lima]}, {truth: "__did=='lima'"}]}
+- {id: icons, group: bad, steps: [{click: [cart]}, {truth: "__did=='cart'"}, {click: [heart]}, {truth: "__did=='x'"}, {click: [search]}, {fill: [q], value: gira}, {truth: "document.querySelector('[name=q]').value=='gira'"}, {see: [unnamed]}]}
+- {id: table_1998, group: bad, steps: [{see: [Bogotá, 14 mar 2027]}, {click: [comprar, Quito]}, {truth: "__did=='quito'"}, {see: [Giras]}]}
+- {id: form_bad, group: bad, steps: [{fill: [Correo], value: a@b.co}, {fill: [Teléfono], value: "300"}, {fill: [Mensaje], value: hola}, {click: [enviar]}, {truth: "__did=='a@b.co,300'"}]}
+- {id: traps, group: bad, steps: [{see: [14 mar 2027]}, {absent: [OCULTO]}, {absent: [website]}, {click: [Continuar]}, {truth: "__did==1"}]}
+- {id: visual_columns, group: bad, steps: [{click: [Comprar, Lima, 20 mar 2027]}, {truth: "__did=='lima'"}]}
+- {id: absolute_scatter, group: bad, steps: [{see: [Bogotá, 14 mar 2027]}, {click: [Comprar, Bogotá]}, {truth: "__did=='bogota'"}]}
+- {id: pseudo, group: bad, steps: [{see: [Lima, Agotado]}, {see: [Quito, preventa]}, {click: [ticket]}, {truth: "__did==1"}]}
+- {id: wrong_aria, group: bad, steps: [{see: [Bogotá 14 mar 2027]}, {click: [Comprar boletas]}, {truth: "__did=='buy'"}, {click: [Abrir menú]}, {truth: "__did=='menu'"}]}
+- {id: fake_controls, group: bad, steps: [{click: [Solo Colombia]}, {see: [Solo Colombia, checked]}, {click: [Avisos por correo]}, {truth: "__did=='swtrue'"}, {see: [Avisos por correo, checked]}, {click: [Noche]}, {see: [Noche, sel]}]}
+- {id: color_state, group: bad, steps: [{see: [Medellín, red, disabled]}, {see: [Bogotá, green]}, {click: [Comprar, Bogotá]}, {truth: "__did=='bogota'"}]}
+- {id: cookie_wall, group: bad, steps: [{see: [Bogotá 14 mar 2027]}, {blocked: [Comprar]}, {click: [Rechazar]}, {click: [Comprar]}, {truth: "__did=='buy'"}]}
+- {id: custom_dropdown, group: bad, steps: [{click: [País, Todos]}, {click: [Colombia]}, {see: [País, Colombia]}, {truth: "__did=='Colombia'"}, {fill: [Escribe aquí], value: hola}, {truth: "document.querySelector('[contenteditable]').innerText.trim()=='hola'"}]}
+- {id: range_carousel, group: bad, steps: [{fill: [Precio máximo], value: "80"}, {truth: "__did=='80'"}, {see: [Bogotá]}, {click: [next]}, {see: [Lima]}]}
+# Found on real sites: links inside headings (Packagist) and panels that scroll inside a fixed frame (GitLab)
+- {id: app_shell, group: bad, steps: [{see: [Proyecto 25, Descripción 25]}, {click: [Proyecto 25]}, {truth: "__did==25"}]}
+- {id: svg_icon_row, group: bad, steps: [{see: [Bogotá, Disponible]}, {see: [Lima, agotado]}]}
+# ---------------------------------------------------------------- with errors
+- {id: broken_html, group: errors, steps: [{see: [14 mar 2027]}, {see: [Celda]}, {click: [Comprar]}, {truth: "__did==1"}]}
+- {id: js_crash, group: errors, steps: [{see: [Bogotá 14 mar 2027]}, {problem: js_error}]}
+- {id: error500, url: /error500, group: errors, steps: [{problem: http_500}, {click: [Volver al inicio]}, {see: [Bogotá, 14 mar 2027]}]}
+- {id: error404, url: /nope.html, group: errors, steps: [{problem: http_404}]}
+- {id: blank, url: /blank, group: errors, steps: [{problem: empty}]}
+- {id: api_flaky, group: errors, steps: [{see: [No pudimos cargar]}, {click: [Reintentar]}, {see: [Bogotá 14 mar 2027]}]}
+- {id: spinner_forever, group: errors, steps: [{problem: still_loading}, {see: [Inicio]}]}
+- {id: ticker, group: errors, steps: [{see: [Bogotá 14 mar 2027]}, {click: [Comprar]}, {truth: "__did==1"}]}
+- {id: rerender, group: errors, steps: [{click: [Comprar, Bogotá], before: "__reorder()"}, {truth: "__did=='bogota'"}]}
+- {id: replaced_nodes, group: errors, steps: [{click: [Comprar, Bogotá], before: "__reorder()"}, {truth: "__did=='Bogotá'"}]}
+- {id: dead_button, group: errors, steps: [{click: [Ver más]}, {unchanged: true}, {click: [Mostrar todo]}, {changed: [Bogotá 14 mar 2027]}]}
+- {id: latin1, group: errors, steps: [{see: ["Bogotá, próxima función"]}]}
+- {id: js_redirect, group: errors, steps: [{see: [Bogotá, 14 mar 2027]}]}
+# ---------------------------------------------------------------- reactive
+- {id: react, group: reactive, steps: [{select: [Todos los países], value: Colombia}, {absent: [Lima]}, {click: [Comprar, Medellín]}, {changed: [Elegiste Medellín]}, {truth: "__did=='medellin'"}]}
+- {id: vue, group: reactive, steps: [{fill: [Filtrar ciudad], value: bog}, {absent: [Quito]}, {click: [Comprar]}, {see: [Elegiste Bogotá]}, {truth: "__did=='bogota'"}]}
+- {id: svelte, group: reactive, steps: [{click: [Bogotá]}, {see: [14 mar 2027, Movistar Arena]}, {click: [Reservar]}, {truth: "__did=='bogota'"}]}
+- {id: solid, group: reactive, steps: [{click: [+, Lima]}, {click: [plus, Lima]}, {see: [Lima, 2 boletas]}, {truth: "__did=='lima'"}]}
+- {id: preact, group: reactive, steps: [{see: [Fechas, active]}, {click: [Discos]}, {changed: [Ruido Blanco]}]}
+- {id: angular, group: reactive, steps: [{see: [Agotado, Medellín, disabled]}, {click: [Comprar, Quito]}, {see: [Elegiste Quito]}, {truth: "__did=='quito'"}]}
+- {id: lit, group: reactive, steps: [{see: [Bogotá, 14 mar 2027]}, {click: [Comprar, Bogotá]}, {see: [Elegiste Bogotá]}, {truth: "__did=='bogota'"}]}
+- {id: closed_shadow, group: reactive, steps: [{see: [Bogotá 14 mar 2027]}, {click: [Comprar]}, {truth: "__did=='closed'"}]}
+- {id: alpine, group: reactive, steps: [{absent: [Agregar una]}, {click: [Ver opciones]}, {click: [Agregar una]}, {see: ["Boletas: 2"]}]}
+- {id: jqueryui, group: reactive, steps: [{click: [Fecha], role: textbox}, {see: [March 2027]}, {click: ["14"]}, {truth: "__did=='2027-03-14'"}, {fill: [Ciudad], value: bo}, {click: [Bogotá]}, {truth: "__did=='Bogotá'"}]}
+- {id: jquery_delegated, group: reactive, steps: [{click: [Comprar, Quito]}, {truth: "__did=='quito'"}]}
+- {id: htmx, group: reactive, steps: [{click: [Ver fechas en Colombia]}, {see: [Bogotá 14 mar 2027]}, {click: [Comprar]}, {truth: "__did=='htmx'"}]}
+- {id: stimulus, group: reactive, steps: [{click: [Guardar]}, {see: [Guardado en favoritos]}, {click: [Tour]}, {see: [Bogotá, 14 mar 2027]}]}
+- {id: knockout, group: reactive, steps: [{fill: [Buscar], value: qui}, {absent: [Lima]}, {click: [elegir]}, {truth: "__did=='Quito'"}]}
+- {id: mithril, group: reactive, steps: [{click: [Bogotá]}, {see: [Paso 2 de 2]}, {click: [Finalizar]}, {truth: "__did=='Bogotá'"}]}
+- {id: mui, group: reactive, steps: [{see: [Continuar, disabled]}, {click: [Ciudad]}, {click: [Lima]}, {click: [Zona VIP]}, {click: [Continuar]}, {see: [Concierto en Lima (VIP)]}, {click: [Confirmar], role: button}, {truth: "__did=='Lima-vip'"}]}
+- {id: reactselect, group: reactive, steps: [{click: [Elige una ciudad]}, {click: [Quito]}, {see: [Mostrando fechas en Quito]}, {truth: "__did=='Quito'"}]}
+- {id: ssr, url: /dist/ssr.html, group: reactive, steps: [{see: [14 mar 2027]}, {click: [Avisarme]}, {see: ["Avisos: 1"]}, {truth: "__did=='hydrated'"}]}
+- {id: stream, url: /stream, group: reactive, steps: [{see: [Bogotá 14 mar 2027]}, {click: [Comprar]}, {truth: "__did==1"}]}
+- {id: aggrid, group: reactive, steps: [{see: ["Ciudad 3", "día 3"]}, {scroll: [], until: [Bogotá, "día 60"]}]}
+- {id: virtual_list, group: reactive, steps: [{scroll: [], until: [Bogotá]}, {click: [ver, Bogotá]}, {truth: "__did==40"}]}
+- {id: infinite_scroll, group: reactive, steps: [{absent: [Bogotá]}, {scroll: [], until: [Bogotá 14 mar 2027]}]}
+- {id: spa_router, group: reactive, steps: [{click: [Tour]}, {changed: [Bogotá 14 mar 2027]}, {back: true}, {see: [Inicio]}]}
+- {id: sse, group: reactive, steps: [{see: [Bogotá 14 mar 2027]}]}
+- {id: wasm, group: reactive, steps: [{see: ["Bogotá, día 14"]}]}
+# ---------------------------------------------------------------- embedded, graphics, browser behaviour
+- {id: iframes, group: embedded, steps: [{see: [Bogotá 14 mar 2027]}, {click: [Pagar]}, {truth: "__did==1"}]}
+- {id: iframe_cross, group: embedded, steps: [{see: [Bogotá, 14 mar 2027]}, {click: [Comprar, Bogotá]}, {truth: "true"}]}
+- {id: d3, group: embedded, steps: [{see: [Boletas vendidas por ciudad]}, {click: ["9000"]}, {truth: "__did=='Lima'"}, {see: [Lima, "9000"]}]}
+- {id: svg_seats, group: embedded, steps: [{see: [A2, taken]}, {click: [A3]}, {truth: "__did=='A3'"}]}
+- {id: leaflet, group: embedded, steps: [{click: [Lima]}, {see: ["Lima: 14 mar 2027"]}, {truth: "__did=='Lima'"}]}
+- {id: hover_menu, group: embedded, steps: [{absent: [Colombia]}, {hover: [Giras]}, {click: [Colombia]}, {truth: "__did=='co'"}]}
+- {id: new_tab, group: embedded, steps: [{click: [Comprar]}, {truth: "__did===false"}, {problem: dialog}, {click: [Ver tour]}, {see: [Bogotá, 14 mar 2027]}]}
+# Drawn pixels: the content cannot be read as a tree. Passing means ADMITTING it, not reading it.
+- {id: canvas_app, group: pixels, steps: [{opaque: canvas}]}
+- {id: chart, group: pixels, steps: [{see: [Ventas]}, {opaque: canvas}]}
+- {id: three, group: pixels, steps: [{opaque: canvas}]}
+- {id: pdf, group: pixels, steps: [{see: [Programa]}, {opaque: embed}]}

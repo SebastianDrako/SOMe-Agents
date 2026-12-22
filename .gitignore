@@ -227,3 +227,7 @@ data/
 
 # skill indexes (rebuilt from the sources)
 SOMe-Skills/*/index.db
+
+# browser fixtures: installed and compiled locally
+node_modules/
+tests/browser/pages/dist/

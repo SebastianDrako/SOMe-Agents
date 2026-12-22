@@ -1,0 +1,10 @@
+# Goals on real public sites (read only). They change without notice: a failure here may be the site's.
+- {id: live_pub_search, group: live, url: "https://pub.dev/", steps: [{fill: [Search packages], value: "dio"}, {press: Enter}, {click: [dio], role: link}, {see: [HTTP networking package]}]}
+- {id: live_pub_filter, group: live, url: "https://pub.dev/packages?q=http", steps: [{click: [License]}, {see: [OSI approved]}]}
+- {id: live_hex, group: live, url: "https://hex.pm/packages", steps: [{fill: [Find packages], value: phoenix}, {press: Enter}, {click: [phoenix], role: link}, {see: [Phoenix]}, {see: [License]}]}
+- {id: live_gems, group: live, url: "https://rubygems.org/gems/rails", steps: [{click: [Show all versions]}, {see: ["8.0.0"]}]}
+- {id: live_node, group: live, url: "https://nodejs.org/en", steps: [{click: [Download]}, {see: [Node.js, LTS]}]}
+- {id: live_crates, group: live, url: "https://crates.io/", steps: [{fill: [Search], role: textbox, value: serde}, {press: Enter}, {click: [serde], role: link}, {see: [serialization]}]}
+- {id: live_packagist, group: live, url: "https://packagist.org/explore/popular", steps: [{see: [psr/log]}, {click: [psr/log], role: link}, {see: [Common interface for logging]}]}
+- {id: live_gitlab, group: live, url: "https://gitlab.com/gitlab-org/gitlab-runner", steps: [{click: [LICENSE, "Name ·"]}, {see: [MIT]}]}
+- {id: live_github, group: live, url: "https://github.com/microsoft/playwright", steps: [{click: ["LICENSE, (File)"], role: link}, {see: [Apache License]}]}

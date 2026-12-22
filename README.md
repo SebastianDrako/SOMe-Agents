@@ -17,6 +17,7 @@ Primera versión de punta a punta:
 - Memoria mínima: `REFERS_TO_PREVIOUS` + explicación del mensaje anterior.
 - Log en árbol en SQLite.
 - CLI.
+- Prototipo de navegador (`some_agents/browser/`): traduce páginas a texto y acciones. Todavía no está conectado al motor. Resultados en [`docs/eval-browser.md`](docs/eval-browser.md).
 
 ## Uso
 

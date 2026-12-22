@@ -1,0 +1,119 @@
+"""Local site for the browser fixtures: static pages, a small API with delays and failures, and a second origin."""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+HERE = Path(__file__).resolve().parent
+TOUR = [
+    {"id": "bogota", "city": "Bogotá", "country": "Colombia", "date": "14 mar 2027", "venue": "Movistar Arena", "available": True},
+    {"id": "medellin", "city": "Medellín", "country": "Colombia", "date": "16 mar 2027", "venue": "La Macarena", "available": False},
+    {"id": "lima", "city": "Lima", "country": "Perú", "date": "20 mar 2027", "venue": "Arena 1", "available": True},
+    {"id": "quito", "city": "Quito", "country": "Ecuador", "date": "22 mar 2027", "venue": "Coliseo", "available": True},
+]
+
+
+class Handler(SimpleHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def translate_path(self, path):
+        p = urlparse(path).path
+        base = HERE / "node_modules" if p.startswith("/nm/") else HERE / "pages"
+        return str(base / p.removeprefix("/nm/").lstrip("/"))
+
+    def _send(self, body, ctype="application/json", status=200):
+        data = body if isinstance(body, bytes) else (body if isinstance(body, str) else json.dumps(body)).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        try:
+            self._route()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _route(self):
+        u = urlparse(self.path)
+        q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        html = "text/html; charset=utf-8"
+        if u.path == "/api/tour":
+            time.sleep(int(q.get("delay", 0)) / 1000)
+            return self._send(TOUR)
+        if u.path == "/api/flaky":
+            self.server.flaky = getattr(self.server, "flaky", 0) + 1
+            return self._send(TOUR) if self.server.flaky % 2 == 0 else self._send({"error": 1}, status=500)
+        if u.path == "/api/hang":
+            time.sleep(12)
+            return self._send([])
+        if u.path == "/api/page":
+            n = int(q["n"])
+            time.sleep(0.1)
+            return self._send([f"Fila {n * 10 + i}" + (" Bogotá 14 mar 2027" if n * 10 + i == 34 else "") for i in range(10)])
+        if u.path == "/frag/dates":
+            return self._send("<p>Bogotá 14 mar 2027 <button onclick=\"window.__did='htmx'\">Comprar</button></p>", html)
+        if u.path == "/error500":
+            return self._send("<h1>Error interno</h1><a href='/semantic.html'>Volver al inicio</a>", html, 500)
+        if u.path == "/blank":
+            return self._send("", html)
+        if u.path == "/latin1.html":
+            return self._send((HERE / "pages/latin1.html").read_bytes(), "text/html; charset=iso-8859-1")
+        if u.path == "/doc.pdf":
+            return self._send(b"%PDF-1.4\n%%EOF", "application/pdf")
+        if u.path == "/stream":  # HTML that arrives in pieces
+            self.send_response(200)
+            self.send_header("Content-Type", html)
+            self.end_headers()
+            for part in ("<!doctype html><title>s</title><h1>Tour</h1>", "<p>Bogotá 14 mar 2027</p>",
+                         "<button onclick='window.__did=1'>Comprar</button>"):
+                self.wfile.write(part.encode())
+                self.wfile.flush()
+                time.sleep(0.4)
+            return
+        if u.path == "/sse":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.end_headers()
+            for t in ("Lima 20 mar 2027", "Bogotá 14 mar 2027"):
+                time.sleep(0.15)
+                self.wfile.write(f"data: {t}\n\n".encode())
+                self.wfile.flush()
+            time.sleep(10)
+            return
+        super().do_GET()
+
+
+class Site:
+    """Two consecutive ports, so that one can embed the other as a different origin."""
+
+    def __enter__(self):
+        for port in range(8731, 8931, 2):
+            servers = []
+            try:
+                for p in (port, port + 1):
+                    servers.append(ThreadingHTTPServer(("127.0.0.1", p), Handler))
+                break
+            except OSError:
+                for s in servers:
+                    s.server_close()
+        else:
+            raise RuntimeError("no free ports")
+        self.servers = servers
+        for s in servers:
+            s.daemon_threads = True
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+        self.url = f"http://localhost:{port}"
+        return self
+
+    def __exit__(self, *exc):
+        for s in self.servers:
+            s.shutdown()
+            s.server_close()
