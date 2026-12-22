@@ -62,6 +62,30 @@ def run_step(b: Browser, st: dict) -> None:
         raise Failed(f"did not admit it cannot read {arg}: {snap.opaque}")
     elif kind == "truth" and not b.page.evaluate("x => { try { return !!eval(x) } catch (e) { return false } }", arg):
         raise Failed(f"the page says otherwise: {arg} (window.__did = {b.page.evaluate('window.__did')!r})")
+    elif kind == "fails":
+        a = next((x for x in b.last.actions if x.name == arg[0]), None)
+        if a is None:
+            raise Failed(f"{arg} is not in the translation")
+        if st.get("before"):
+            b.page.evaluate(st["before"])
+        try:
+            b.act(a, "click")
+        except ActionError as e:
+            if st["because"].casefold() not in str(e).casefold():
+                raise Failed(f"refused without the real reason: {e}")
+            return
+        raise Failed(f"{arg} should have been refused")
+    elif kind == "dismiss":
+        if arg not in b.last.dismiss:
+            raise Failed(f"closing with {arg} is not offered")
+        b.dismiss(arg)
+    elif kind == "enabled":
+        for _ in range(40):
+            found = b.last.find(arg)
+            if found and "disabled" not in found[0].state:
+                return
+            b.scroll(b.last.scrollers[-1]["id"])
+        raise Failed(f"{arg} never became usable")
     elif kind == "press":
         b.press(arg)
     elif kind == "back":

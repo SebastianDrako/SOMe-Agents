@@ -1,0 +1,14 @@
+# Things on top of the page. Extra steps:
+# fails / because: the action must be refused, and the reason must be told     dismiss: escape | outside, if it is offered
+# enabled: scroll inside the dialog until that action can be used
+- {id: m_nested, group: modal, steps: [{blocked: [Comprar]}, {click: [Borrar datos]}, {see: ["¿Seguro?"]}, {fails: [Guardar], because: covered}, {click: ["No"]}, {click: [Guardar]}, {truth: "__did=='saved'"}, {click: [Comprar]}, {truth: "__did=='buy'"}]}
+- {id: m_late, group: modal, steps: [{fails: [Comprar], before: "__show()", because: covered}, {truth: "window.__did===undefined"}, {see: [Suscríbete]}, {click: [Ahora no]}, {click: [Comprar]}, {truth: "__did=='buy'"}]}
+- {id: m_escape, group: modal, steps: [{blocked: [Comprar]}, {dismiss: escape}, {click: [Comprar]}, {truth: "__did=='buy'"}]}
+- {id: m_outside, group: modal, steps: [{blocked: [Comprar]}, {dismiss: escape}, {unchanged: true}, {dismiss: outside}, {click: [Comprar]}, {truth: "__did=='buy'"}]}
+- {id: m_outside_native, group: modal, steps: [{blocked: [Comprar]}, {dismiss: outside}, {click: [Comprar]}, {truth: "__did=='buy'"}]}
+- {id: m_long, group: modal, steps: [{blocked: [Comprar]}, {see: [Cláusula 55]}, {enabled: [Acepto]}, {click: [Acepto]}, {truth: "__did=='ok'"}, {click: [Comprar]}, {truth: "__did=='buy'"}]}
+- {id: m_iframe, group: modal, steps: [{blocked: [Comprar]}, {see: [Valoramos tu privacidad]}, {click: [Rechazar]}, {click: [Comprar]}, {truth: "__did=='buy'"}]}
+- {id: m_frame_behind, group: modal, steps: [{blocked: [Pagar]}, {click: [Entendido]}, {click: [Pagar]}, {truth: "__did==1"}]}
+- {id: m_partial, group: modal, steps: [{see: [Comprar, covered by, Chat de ayuda]}, {fails: [Comprar], because: Chat de ayuda}, {click: [Más información]}, {truth: "__did=='info'"}, {click: [Minimizar chat]}, {click: [Comprar]}, {truth: "__did=='buy'"}]}
+- {id: m_toast, group: modal, steps: [{click: [Reservar]}, {changed: ["Error: boletas agotadas"]}]}
+- {id: m_toast_css, group: modal, steps: [{absent: [Código inválido]}, {click: [Aplicar]}, {changed: [Código inválido]}]}

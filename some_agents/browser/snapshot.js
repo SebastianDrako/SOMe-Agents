@@ -235,13 +235,42 @@
     const modal = matches(e, ":modal");
     if (modal || (css(e).position === "fixed" && r.width >= VW * .9 && r.height >= VH * .9 && pts.filter(q => q && contains(e, q)).length >= 4)) blocker = e;
   }
-  function covered(el) {
-    if (!blocker || contains(blocker, el)) return false;
-    const r = box(el), x = r.left + r.width / 2, y = r.top + r.height / 2;
-    if (x < 0 || y < 0 || x > VW || y > VH) return true;
+  function topAt(x, y) {
     let top = document.elementFromPoint(x, y);
-    while (top?.shadowRoot) { const n = top.shadowRoot.elementFromPoint(x, y); if (!n || n === top) break; top = n; }
-    return !(top && (contains(el, top) || contains(top, el)));
+    while (top) { const sh = top.shadowRoot || S.closed.get(top); const n = sh?.elementFromPoint(x, y); if (!n || n === top) break; top = n; }
+    return top;
+  }
+  const related = (el, top) => contains(el, top) || contains(top, el) || [...(el.labels || [])].some(l => contains(l, top));
+  function covered(el) {  // {by, all}: what is on top; all = the whole page is behind it, scrolling will not help
+    const r = box(el), x = r.left + r.width / 2, y = r.top + r.height / 2;
+    if (x < 0 || y < 0 || x > VW || y > VH) {
+      if (!blocker || contains(blocker, el)) return null;
+      for (let e = parentOf(el); e && !contains(e, blocker); e = parentOf(e)) {  // further down a panel that is itself on top
+        const p = box(e), l = Math.max(p.left, 0), t = Math.max(p.top, 0), px = (l + Math.min(p.right, VW)) / 2, py = (t + Math.min(p.bottom, VH)) / 2;
+        if (p.right < 0 || p.bottom < 0 || l > VW || t > VH || !p.width) continue;
+        const top = topAt(px, py);
+        return top && contains(e, top) ? null : { by: blocker, all: true };
+      }
+      return { by: blocker, all: true };
+    }
+    const top = topAt(x, y);
+    if (!top || related(el, top)) return null;
+    if (blocker && !contains(blocker, el) && contains(blocker, top)) return { by: blocker, all: true };
+    if (css(el).pointerEvents === "none") return null;
+    let by = top;  // name the whole floating thing, not the piece under the point
+    for (let e = top; e && !contains(e, el); e = parentOf(e)) if (/fixed|absolute|sticky/.test(css(e).position)) by = e;
+    return { by, all: false };
+  }
+  function outsidePoint() {  // where to click to be outside the dialog: on its backdrop
+    if (!blocker) return null;
+    const modal = matches(blocker, ":modal"), b = box(blocker);
+    for (const [x, y] of [[8, 8], [VW - 8, 8], [8, VH - 8], [VW - 8, VH - 8], [8, VH / 2], [VW - 8, VH / 2]]) {
+      const top = document.elementFromPoint(x, y);
+      if (!top || top.localName === "iframe") continue;
+      if (modal ? top === blocker && (x < b.left || x > b.right || y < b.top || y > b.bottom)
+        : contains(blocker, top) && box(top).width >= VW * .8 && box(top).height >= VH * .8) return [x, y];
+    }
+    return null;
   }
 
   // ---------------------------------------------------------------- walk
@@ -294,7 +323,7 @@
     }
     // --- frames and pixels
     if (el.localName === "iframe" || el.localName === "frame") {
-      if (r0.width > 20 && r0.height > 20 && seen(el, r0, clip)) out.push({ t: "frame", id: idOf(el) });
+      if (r0.width > 20 && r0.height > 20 && seen(el, r0, clip)) out.push({ t: "frame", id: idOf(el), blocked: !!covered(el)?.all });
       return;
     }
     if (["canvas", "embed", "object", "video"].includes(el.localName)) {
@@ -426,7 +455,9 @@
       if (el.localName === "select") { a.value = clean(el.selectedOptions[0]?.text); a.options = [...el.options].slice(0, 60).map(o => clean(o.text)); }
       else if (FIELD.has(n.r) && el.type !== "password") a.value = el.value ?? clean(el.innerText);
       if (el.localName === "a") { const h = el.getAttribute("href") || ""; if (!/^(#|javascript:|$)/.test(h)) { a.href = el.href; if (el.target === "_blank") a.state.push("new tab"); } }
-      if (covered(n.via || el)) a.blocked = true;
+      const cov = covered(n.via || el);
+      if (cov?.all) a.blocked = true;
+      else if (cov) a.state.push(`covered by "${(textOf(cov.by) || hintOf(cov.by) || cov.by.localName).slice(0, 40)}"`);
       if (n.r === "clickable" || n.r === "clickable?") { const col = !nm.name && el.closest("svg") ? colourName(css(el).fill) : ""; if (col) a.state.push(col); }
       if (n.col) a.col = n.col;
       for (const k in n) delete n[k];
@@ -459,6 +490,7 @@
   // ---------------------------------------------------------------- data the page publishes for machines
   const data = [];
   for (const s of document.querySelectorAll('script[type="application/ld+json"]')) { try { data.push(JSON.parse(s.textContent)); } catch { /* malformed */ } }
-  return { url: location.href, title: document.title, tree, data, scrollers, blocked: !!blocker, stats,
+  return { url: location.href, title: document.title, tree, data, scrollers, dialog: blocker ? { outside: outsidePoint() } : null, stats,
+    flashes: [...S.flashes].filter(f => !clean(document.body?.innerText).includes(f)),
     texts: texts.map(t => [t.s, [t.r.left + scrollX, t.r.top + scrollY, t.r.width, t.r.height].map(Math.round)]) };
 }

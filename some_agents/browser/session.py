@@ -121,7 +121,7 @@ class Browser:
                         child = self._element(prefix + k["id"]).content_frame()
                         p = f"{prefix}{k['id']}/"
                         sub = self._raw(child, p, depth + 1)
-                        kids[i] = {"t": "page", "kids": sub["tree"], "prefix": p}
+                        kids[i] = {"t": "page", "kids": sub["tree"], "prefix": p, "blocked": k.get("blocked")}
                     except Exception as e:
                         kids[i] = {"t": "opaque", "kind": "iframe", "w": 0, "h": 0, "alt": str(e).splitlines()[0][:80]}
                 elif "kids" in k:
@@ -164,13 +164,15 @@ class Browser:
 
     def _relocate(self, a: Action) -> Action:
         """The page may have redrawn since it was read: the same element can now mean something else."""
-        now = self.snapshot()
+        now = self.last = self.snapshot()
 
         def score(b: Action) -> float:
             if b.role != a.role or b.blocked:
                 return 0.0
             return difflib.SequenceMatcher(None, _norm(f"{a.name or a.hint} {a.context}"), _norm(f"{b.name or b.hint} {b.context}")).ratio()
         same = next((b for b in now.actions if b.ref == a.ref), None)
+        if same and same.blocked:
+            raise ActionError(f"{a.line()} is covered by a dialog now")
         if same and score(same) > 0.999:
             return same
         ranked = sorted(now.actions, key=lambda b: (score(b), b.ref == a.ref), reverse=True)
@@ -191,6 +193,7 @@ class Browser:
         if "disabled" in a.state:
             raise ActionError(f"{a.line()} is disabled")
         self._events = []
+        self._forget()
         el = self._element(a.ref)
         if el is None:
             raise ActionError(f"{a.line()} is gone")
@@ -214,7 +217,10 @@ class Browser:
         except ValueError:
             raise
         except Exception as e:
-            raise ActionError(f"{kind} on {a.line()} failed: {str(e).splitlines()[0][:160]}") from e
+            self.last = self.snapshot()  # whoever decides next must see why
+            now = next((b for b in self.last.actions if b.ref == a.ref), None)
+            why = "covered by a dialog" if now and now.blocked else next((s for s in now.state if s.startswith("covered by")), "") if now else "it is gone"
+            raise ActionError(f"{kind} on {a.line()} failed: {why or str(e).splitlines()[0][:160]}") from e
         self._touch()
         if len(self._ctx.pages) > tabs:
             self._attach(self._ctx.pages[-1])
@@ -227,6 +233,23 @@ class Browser:
         self.page.keyboard.press(key)
         self._touch()
         return self._after(before)
+
+    def dismiss(self, how: str) -> Snapshot:
+        """Try to close the dialog on top. It may do nothing (see `changed`)."""
+        before = self.last or self.snapshot()
+        self._events = []
+        self._forget()
+        if how == "escape":
+            self.page.keyboard.press("Escape")
+        elif how == "outside" and before.outside:
+            self.page.mouse.click(*before.outside)
+        else:
+            raise ActionError(f"there is no way to dismiss with {how}")
+        self._touch()
+        return self._after(before)
+
+    def _forget(self) -> None:
+        self.page.evaluate("() => window.__some?.flashes.clear()")
 
     def _touch(self) -> None:
         """The quiet period starts at the action, not at the last change before it."""

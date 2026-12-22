@@ -11,8 +11,9 @@ Capturas junto a su traducción: `docs/browser-gallery.html`.
 | Conjunto | Primer intento | Final |
 |---|---|---|
 | Páginas propias (bien hechas, mal hechas, con errores, reactivas, incrustadas, solo píxeles) | 56/70 | 72/72, tres pasadas iguales |
+| Modales y elementos encima de la página (`browser_modal_cases.yaml`) | 2/11 | 11/11 |
 | Páginas escritas después de congelar el traductor | 8/12 | 10/12 |
-| Objetivos en sitios reales | 4/9 | 9/9 |
+| Objetivos en sitios reales | 4/9 | 10/10 (se añadió cerrar el aviso de cookies de Discourse) |
 
 - El resultado **final** no es una estimación de lo que pasará en un sitio nuevo: ya se corrigió contra esos casos. El primer intento es mejor guía.
 - De los 5 fallos iniciales en sitios reales, 1 era del traductor (Packagist) y 4 de casos mal redactados, que se corrigieron.
@@ -40,6 +41,15 @@ No probadas: Flutter web, Blazor, Qwik, Ember propio, WebSockets, applets o Flas
 3. En los paneles con scroll dentro de un marco fijo se perdía lo que estaba más abajo (GitLab: 49 % de las palabras).
 4. Se leía antes de tiempo si los módulos de JavaScript seguían cargando (crates.io salía vacío).
 5. Un botón pintado por el servidor no hace nada hasta que llega su JavaScript: ahora se marca `no handler` y se espera.
+6. Una tarjeta podía heredar como contexto el título de otra (Discourse).
+
+### Lo que está encima de la página
+
+- Si algo tapa **toda** la página, lo de atrás no se ofrece, incluidos los iframes. Se ofrecen `[key:escape]` y, si hay fondo donde hacer clic,
+  `[click:outside]`; pueden no hacer nada y eso se informa.
+- Si tapa **una parte** (chat, barra de cookies), la acción se ofrece con `{covered by "…"}`: a veces basta con desplazar la página.
+- Una acción rechazada dice qué la tapaba, y la página se vuelve a leer para decidir de nuevo.
+- Los mensajes flotantes que desaparecen antes de la lectura se recuerdan: `(message that already disappeared: "…")`.
 
 ## Límites conocidos
 
@@ -56,6 +66,7 @@ No probadas: Flutter web, Blazor, Qwik, Ember propio, WebSockets, applets o Flas
 pip install -r requirements.txt && python -m playwright install chromium
 (cd tests/browser && npm ci && npm run build)
 python scripts/eval_browser.py                                                # 72 páginas
+python scripts/eval_browser.py --cases tests/eval/browser_modal_cases.yaml
 python scripts/eval_browser.py --cases tests/eval/browser_heldout_cases.yaml
 python scripts/eval_browser.py --cases tests/eval/browser_live_cases.yaml     # necesita internet
 python scripts/browser_gallery.py docs/browser-gallery.html

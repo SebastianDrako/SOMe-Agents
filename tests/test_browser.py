@@ -11,9 +11,10 @@ import yaml
 from some_agents.browser.translate import build
 
 ROOT = Path(__file__).resolve().parent.parent
-CASES = {c["id"]: c for c in yaml.safe_load((ROOT / "tests/eval/browser_cases.yaml").read_text(encoding="utf-8"))}
+CASES = {c["id"]: c for f in ("browser_cases", "browser_modal_cases")
+         for c in yaml.safe_load((ROOT / f"tests/eval/{f}.yaml").read_text(encoding="utf-8"))}
 NO_BUILD = ["semantic", "div_soup", "traps", "visual_columns", "cookie_wall", "rerender", "dead_button", "closed_shadow",
-            "iframes", "canvas_app", "app_shell", "error500"]
+            "iframes", "canvas_app", "app_shell", "error500", "m_nested", "m_late", "m_outside", "m_iframe", "m_partial", "m_toast"]
 
 
 def act(i, name, **k):
@@ -37,6 +38,13 @@ def test_actions_inside_headings_are_not_lost():
 def test_same_name_is_told_apart_by_its_card():
     s = build(raw([{"t": "item", "kids": [text(c), act(i, "Comprar")]} for i, c in enumerate(("Bogotá", "Lima"))]), [])
     assert [a.ref for a in s.find(["Comprar", "Lima"])] == ["e1"]
+
+
+def test_the_first_card_does_not_name_the_others():
+    cards = [{"t": "item", "kids": [act(i, n), text(f"{n}: a description long enough to fill the block")]}
+             for i, n in enumerate(("Support", "Announcements", "Summit", "Rocks"))]
+    s = build(raw([{"t": "item", "kids": cards}]), [])
+    assert not any("Support" in a.context for a in s.actions[1:])
 
 
 def test_covered_actions_are_announced_but_not_offered():

@@ -8,3 +8,4 @@
 - {id: live_packagist, group: live, url: "https://packagist.org/explore/popular", steps: [{see: [psr/log]}, {click: [psr/log], role: link}, {see: [Common interface for logging]}]}
 - {id: live_gitlab, group: live, url: "https://gitlab.com/gitlab-org/gitlab-runner", steps: [{click: [LICENSE, "Name ·"]}, {see: [MIT]}]}
 - {id: live_github, group: live, url: "https://github.com/microsoft/playwright", steps: [{click: ["LICENSE, (File)"], role: link}, {see: [Apache License]}]}
+- {id: live_discourse_consent, group: live, url: "https://discourse.ubuntu.com/", steps: [{blocked: [Announcements]}, {click: [Accept all and visit site]}, {click: [Announcements, "Category:"], role: link}]}

@@ -58,11 +58,14 @@ class Snapshot:
     scrollers: list[dict]
     data: list[dict]                     # JSON-LD
     stats: dict
+    dismiss: list[str] = field(default_factory=list)   # ways to try to close the dialog on top: "escape", "outside"
+    outside: list[float] | None = None                 # where to click for "outside"
 
     def text(self, max_chars: int | None = None) -> str:
         head = [f"PAGE {self.title!r} {self.url}"] + [f"! {p}" for p in self.problems]
         tail = [f"[scroll:{s['id']}] {s['name']} seen up to {s['at']:.0%}" for s in self.scrollers if s["at"] < 0.99]
-        out = "\n".join(head + self.lines + tail)
+        ways = {"escape": "[key:escape] try to close the dialog with Escape", "outside": "[click:outside] try to close it by clicking outside"}
+        out = "\n".join(head + self.lines + [ways[d] for d in self.dismiss] + tail)
         return out if max_chars is None or len(out) <= max_chars else out[:max_chars] + "\n… (cut)"
 
     def find(self, terms: list[str], role: str | None = None) -> list[Action]:
@@ -169,7 +172,11 @@ class _Builder:
                     self.add(inner, depth + (1 if flat else 0), own + around if card else around, prefix)
             elif t == "page":
                 self._emit(pad, "<frame>")
+                n = len(self.actions)
                 self.add(k["kids"], depth + 1, [], k["prefix"])
+                if k.get("blocked"):  # a page inside does not know what its parent put on top
+                    for a in self.actions[n:]:
+                        a.blocked = True
 
     def _title(self, inner: list[dict], own: list[str]) -> list[str]:
         """What identifies a long card: its heading or its first link. Nothing if it is really a list of cards."""
@@ -181,7 +188,11 @@ class _Builder:
         if head:
             title = " ".join(self._texts(_merge(head["kids"])) + [x["name"] for x in self._acts([head])])
         else:
-            title = next((x["name"] for x in self._acts(inner) if x["role"] == "link" and x["name"]), "")
+            def own_acts(kids):  # a link inside a smaller card names that card, not this one
+                return [y for k in kids if k["t"] != "item" for y in ([k] if k["t"] == "act" else own_acts(k.get("kids", [])))]
+            title = next((x["name"] for x in own_acts(inner) if x["role"] == "link" and x["name"]), "")
+            if not title and len(items(inner)) > 1:
+                return []
         return [title[:80]] if title else own[:1]
 
     @staticmethod
@@ -250,7 +261,13 @@ def build(raw: dict, problems: list[str]) -> Snapshot:
             lines.append(x)
     if hidden:
         lines.append(f"({hidden} actions are covered by something on top and cannot be used yet)")
+    for f in raw.get("flashes", []):
+        lines.append(f'(message that already disappeared: "{f}")')
+        b.units.append(lines[-1])
     n = len(lines)
     data = _json_ld(raw.get("data", []), lines)
     b.units += lines[n:]
-    return Snapshot(raw["url"], raw["title"], lines, b.units, b.actions, problems, b.opaque, raw["scrollers"], data, raw["stats"])
+    dialog = raw.get("dialog")
+    outside = dialog["outside"] if dialog else None
+    return Snapshot(raw["url"], raw["title"], lines, b.units, b.actions, problems, b.opaque, raw["scrollers"], data, raw["stats"],
+                    (["escape"] + (["outside"] if outside else [])) if dialog else [], outside)

@@ -2,7 +2,7 @@
 (() => {
   if (window.__some) return;
   const S = { closed: new WeakMap(), clicks: new WeakSet(), presses: new WeakSet(), hovers: new WeakSet(), pending: 0, lastChange: performance.now(),
-              ids: new WeakMap(), els: new Map(), seq: 0, noise: new WeakMap() };
+              ids: new WeakMap(), els: new Map(), seq: 0, noise: new WeakMap(), flashes: new Set() };
   Object.defineProperty(window, "__some", { value: S, enumerable: false });
   const PRESS = new Set(["mousedown", "mouseup", "pointerdown", "pointerup", "touchstart"]);
   const HOVER = new Set(["mouseenter", "mouseover", "pointerenter", "pointerover"]);
@@ -12,7 +12,20 @@
     else if (type === "click" && (this === document || (this === window && rest[1]?.passive !== false))) S.docClicks = true;  // (Playwright itself uses passive: false)
     return add.call(this, type, ...rest);
   };
+  // Short messages on top of the page (toasts, alerts) may be gone before the page is read: remember them
+  const flash = el => {
+    const text = (el?.textContent || "").replace(/\s+/g, " ").trim();
+    if (text.length < 3 || text.length > 200 || S.flashes.size > 20 || !el.checkVisibility?.({ visibilityProperty: true })) return;
+    let floats = false;
+    for (let e = el, n = 0; e && n < 6 && !floats; e = e.parentElement, n++)
+      floats = /^(alert|status)$/.test(e.getAttribute("role")) || e.hasAttribute("aria-live") || getComputedStyle(e).position === "fixed";
+    if (floats) S.flashes.add(text);
+  };
   const seen = new MutationObserver(list => {
+    for (const m of list.slice(0, 200)) {
+      if (m.type === "childList") m.addedNodes.forEach(n => flash(n.nodeType === 1 ? n : n.parentElement));
+      else flash(m.type === "characterData" ? m.target.parentElement : m.target);
+    }
     for (const m of list) {  // a clock or a ticker changes the same node forever: that is not "still loading"
       const n = (S.noise.get(m.target) || 0) + 1;
       S.noise.set(m.target, n);
