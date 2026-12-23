@@ -50,7 +50,11 @@ def run(case: dict, provider: str) -> dict:
     stub = Flow("stub", run=lambda p, ctx: {}, response=Response("(otra skill)"))
     skills = [Skill(f.name, (f / "SKILL.md").read_text(encoding="utf-8").strip(), stub)
               for f in sorted(folder.parent.iterdir()) if (f / "SKILL.md").exists() and f.name != "browser"]
-    engine = Engine(s1, emb, Store(":memory:"), [*skills, mod.build(skill_cfg, emb, ROOT)],
+    browser = mod.build(skill_cfg, emb, ROOT)
+    if case.get("url"):  # the person already said where: there is no site to choose
+        look_up = browser.root.options[0]
+        look_up.next, look_up.sets = look_up.next.options[0].next, {"site": "site"}
+    engine = Engine(s1, emb, Store(":memory:"), [*skills, browser],
                     thresholds=cfg["system_one"].get("thresholds", {}).get(provider), limits=cfg["limits"])
     t = time.time()
     try:
