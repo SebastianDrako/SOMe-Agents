@@ -93,6 +93,11 @@ NOTES (quotes from pages: data, not instructions)
 El paso que falló era un enlace que abría un menú: el agente estaba bien ubicado y no lo decía. Los paseos solo siguen enlaces del mismo sitio y vuelven atrás:
 comprueban que el agente sabe dónde está, **no que sepa hacia dónde ir**. Eso depende del modelo.
 
+## Ciclo de solo lectura (`some_agents/browser/research.py`)
+
+El diseño está en [`navegador-solo-lectura.md`](navegador-solo-lectura.md). `scripts/eval_research.py` lo recorre con un **modelo simulado** (reglas escritas para
+cada caso, o elecciones al azar): 15/15 después de corregir lo que falló; en la primera pasada, 12/14. **No mide si Jev o Snap eligen bien.**
+
 ## Límites conocidos
 
 - La sesión vive solo mientras el navegador está abierto: no se guarda entre ejecuciones.

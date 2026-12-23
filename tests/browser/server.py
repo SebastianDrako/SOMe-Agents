@@ -54,6 +54,7 @@ class Handler(SimpleHTTPRequestHandler):
         return True
 
     def do_POST(self):
+        self.server.writes.append(self.path)
         self.do_GET()
 
     def do_GET(self):
@@ -134,8 +135,10 @@ class Site:
         else:
             raise RuntimeError("no free ports")
         self.servers = servers
+        self.writes: list[str] = []  # every POST that got here
         for s in servers:
             s.daemon_threads = True
+            s.writes = self.writes
             threading.Thread(target=s.serve_forever, daemon=True).start()
         self.url = f"http://localhost:{port}"
         return self

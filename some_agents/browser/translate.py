@@ -31,6 +31,10 @@ class Action:
     box: list[int] = field(default_factory=list)
     page: str = ""           # the page it was read on: refs start again on every page
     doc: str = ""
+    form: dict | None = None  # {post, private, submit}: what the form it belongs to would do
+    type: str = ""           # of an <input>
+    search: bool = False     # a field to search or filter
+    download: bool = False
     marks: list[str] = field(default_factory=list)  # what the journey knows about it: visited, did nothing…
 
     def line(self) -> str:
@@ -172,6 +176,7 @@ class _Builder:
                 ctx = ([k["col"]] if k.get("col") else []) + around + ([] if around else (recent[-3:] or ([heading] if heading else [])))
                 a = Action(ref=prefix + k["id"], role=k["role"], name=k["name"], context=self._context(k, ctx),
                            state=k.get("state") or [], value=k.get("value"), options=k.get("options"), href=k.get("href"),
+                           form=k.get("form"), type=k.get("type", ""), search=k.get("search", False), download=k.get("download", False),
                            hint=k.get("hint", ""), also=k.get("also", ""), blocked=k.get("blocked", False),
                            via=prefix + k["via"] if k.get("via") else None, box=k["box"])
                 self.actions.append(a)
@@ -261,6 +266,17 @@ class _Builder:
 
     def tell_apart(self, texts_of) -> None:
         """Actions that read the same get the texts drawn on their own row (columns, free layouts)."""
+        bands: dict[tuple, list[int]] = {}   # texts by strips of 100 px: big pages have thousands of both
+
+        def beside(ref: str, y: float, h: float) -> list:
+            texts, pre = texts_of(ref), ref[: ref.rfind("/") + 1]
+            if (pre,) not in bands:
+                bands[(pre,)] = []
+                for i, (_, b) in enumerate(texts):
+                    for n in range(int(b[1] // 100), int((b[1] + b[3]) // 100) + 1):
+                        bands.setdefault((pre, n), []).append(i)
+            found = {i for n in range(int(y // 100), int((y + h) // 100) + 1) for i in bands.get((pre, n), [])}
+            return [texts[i] for i in sorted(found)]
         groups: dict[str, list[Action]] = {}
         for a in self.actions:
             groups.setdefault(a.line().split("] ", 1)[1], []).append(a)
@@ -269,7 +285,7 @@ class _Builder:
                 continue
             for a in same:
                 x, y, w, h = a.box
-                row = [(abs(b[0] - x), s) for s, b in texts_of(a.ref)
+                row = [(abs(b[0] - x), s) for s, b in beside(a.ref, y, h)
                        if b[1] < y + h * 0.75 and b[1] + b[3] > y + h * 0.25 and _norm(s) != _norm(a.name)]
                 near = [s for _, s in sorted(row, key=lambda p: p[0])[:4]]
                 if near:

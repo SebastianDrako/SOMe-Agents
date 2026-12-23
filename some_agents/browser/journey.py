@@ -143,7 +143,11 @@ class Journey:
     def refresh(self) -> Snapshot:
         """Read again so that the marks (visited…) are up to date."""
         b = self.tab.browser
+        if b.page.is_closed():
+            return self._closed(self.tab)
+        before = b.last.problems if b.last else []
         b.last = b.snapshot()
+        b.last.problems += [p for p in before if p.startswith("blocked_") and p not in b.last.problems]  # said only once
         return b.last
 
     def find(self, terms: list[str], role: str | None = None) -> list[Action]:
@@ -162,6 +166,9 @@ class Journey:
     def act(self, a: Action, kind: str = "click", value: str | None = None) -> Snapshot:
         self.news = []
         t, b, before = self.tab, self.tab.browser, self.snap
+        if b.page.is_closed():  # by itself, since it was read
+            self._closed(t)
+            raise ActionError(f"{a.line()}: its window closed")
         move = (page_key(before.url), a.role, a.name or a.hint, a.context)
         if self._moves[move] >= 2:
             raise ActionError(f"loop: {a.line()} was already used {self._moves[move]} times here and only led to known pages")
@@ -169,7 +176,12 @@ class Journey:
             raise ActionError(f"page limit reached ({self.max_pages})")
         self._leaving()
         known = set(self.visited)
-        b.act(a, kind, value)
+        try:
+            b.act(a, kind, value)
+        except ActionError:
+            if b.page.is_closed():
+                self._closed(t)
+            raise
         how = f'{a.role} "{a.name or a.hint}"'
         if b.page.is_closed():
             return self._closed(t)

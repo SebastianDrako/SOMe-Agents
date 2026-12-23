@@ -85,3 +85,30 @@ def test_the_same_page_has_one_key():
     assert page_key("https://A.co/x/?b=2&a=1&utm_source=z#top") == page_key("https://a.co/x?a=1&b=2")
     assert page_key("https://a.co/#/tour") != page_key("https://a.co/#/discos")
     assert page_key("https://a.co/x?page=1") != page_key("https://a.co/x?page=2")
+
+
+@pytest.mark.parametrize("name", ["finds_it", "memory_word", "traps", "not_offered", "model_down"])
+def test_research(site, name):
+    import eval_research
+    site[1].writes.clear()
+    getattr(eval_research, name)(site[1].url + "/w/", site[1])
+
+
+def test_read_only_refuses_what_is_not_reading():
+    from some_agents.browser.policy import refuse
+    from some_agents.browser.translate import Action
+    ok = [Action("e1", "link", "Tour", href="https://a.co/tour"), Action("e1", "button", "Ver más"), Action("e1", "link", "Comprar boletas", href="https://a.co/t"),
+          Action("e1", "searchbox", "Buscar", search=True), Action("e1", "select", "Ciudad")]
+    no = [Action("e1", "link", "Salir", href="https://a.co/logout"), Action("e1", "button", "Comprar"), Action("e1", "textbox", "Correo"),
+          Action("e1", "link", "Escribir", href="mailto:a@a.co"), Action("e1", "button", "Ir", form={"post": True, "submit": True}),
+          Action("e1", "textbox", "q", search=True, type="password"), Action("e1", "link", "Instalar", href="https://a.co/x.pkg"), Action("e1", "link", "PDF", href="https://a.co/f", download=True)]
+    assert [a.name for a in ok if refuse(a)] == [] and [a.name for a in no if not refuse(a)] == []
+
+
+def test_a_public_site_cannot_lead_home():
+    from some_agents.browser.policy import ReadOnlyGuard, is_private_host
+    assert all(is_private_host(u) for u in ("http://192.168.1.1/", "http://localhost:80/", "http://router/", "http://[::1]/", "http://169.254.169.254/"))
+    assert not is_private_host("https://example.com/") and not is_private_host("http://8.8.8.8/")
+    g = ReadOnlyGuard()
+    g.opened("https://example.com/")
+    assert g.strays("http://192.168.1.1/admin") and g.take() and not g.strays("https://example.org/")

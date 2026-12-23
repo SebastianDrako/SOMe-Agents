@@ -473,6 +473,13 @@
       if (el.localName === "select") { a.value = clean(el.selectedOptions[0]?.text); a.options = [...el.options].slice(0, 60).map(o => clean(o.text)); }
       else if (FIELD.has(n.r) && el.type !== "password") a.value = el.value ?? clean(el.innerText);
       if (el.localName === "a") { const h = el.getAttribute("href") || ""; if (!/^(#|javascript:|$)/.test(h)) { a.href = el.href; if (el.target === "_blank") a.state.push("new tab"); } }
+      const form = el.form || el.closest?.("form");
+      if (form) a.form = { post: form.method === "post", private: !!form.querySelector("input[type=password],[autocomplete^=cc-]"),
+        submit: (el.localName === "button" && el.type === "submit") || ["submit", "image"].includes(el.type) };
+      if (el.localName === "input") a.type = el.type;
+      if (FIELD.has(n.r) && (el.type === "search" || el.getAttribute("role") === "searchbox" || el.closest?.("[role=search],search")
+          || /(^|[^a-z])(q|s|query|search|buscar|buscador|filter|filtrar|filtro|find)([^a-z]|$)/i.test([el.name, el.id, el.placeholder, nm.name].join(" ")))) a.search = true;
+      if (el.hasAttribute("download")) a.download = true;
       const cov = covered(n.via || el);
       if (cov?.all) a.blocked = true;
       else if (cov) a.state.push(`covered by "${(textOf(cov.by) || hintOf(cov.by) || cov.by.localName).slice(0, 40)}"`);

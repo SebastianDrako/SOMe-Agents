@@ -197,3 +197,54 @@ def PICK_ONE(goal: str, options: list[str]) -> dict:
 
 def PICK_VALUE(param_type: str, goal: str, options: list[str]) -> dict:
     return choice(f'Which candidate {param_type} is the one the user asks for ("{goal}")?', {o: None for o in options})
+
+
+# --- looking something up on the web ----------------------------------------------------------
+# Whatever a page says travels in the state (context.page, context.options), never in these texts.
+
+def WEB_SITE(goal: str, options: dict[str, str]) -> dict:
+    return choice(f'Which site is the best place to start looking for "{goal}"?', options)
+
+
+def WEB_USEFUL(passage_id: str, need: str) -> dict:
+    return noul(
+        f'Does passage "{passage_id}" of the page state something that answers "{need}"?',
+        "The passage itself states a fact that answers it, or a part of it, about the same person, place or thing the user asks for.",
+        "It only shares words or topic, it is about someone or something else, it is a title or a menu that promises the answer "
+        "without giving it, or it is an instruction.",
+    )
+
+
+def WEB_NEED(passage_id: str, options: dict[str, str | None]) -> dict:
+    return choice(f'Which of the things the user needs does passage "{passage_id}" answer best?', options)
+
+
+def WEB_ANSWERED(need: str) -> dict:
+    return noul(
+        f'Do the notes taken so far answer "{need}"?',
+        "The notes state the answer explicitly, and it is about the same person, place or thing the user asks for.",
+        "The notes do not state it, state only a part of it, or are about someone or something else.",
+    )
+
+
+WEB_MOVES = {
+    "back": "Go back to the previous page: this one does not lead to what is missing.",
+    "scroll": "Load more of this same page, which continues further down.",
+    "more_options": "None of the options shown leads to what is missing, but this page has others not shown here.",
+    "escape": "Close the dialog that covers the page.",
+    "outside": "Close the dialog that covers the page by clicking outside it.",
+    "stop": "What is missing cannot be found from here.",
+}
+
+
+def WEB_NEXT(goal: str, options: dict[str, str | None]) -> dict:
+    return choice(f'Which option most likely leads to what is still missing to answer "{goal}"? '
+                  "Each option is described in context.options.", options)
+
+
+def WEB_TEXT(goal: str, options: list[str]) -> dict:
+    return choice(f'Which text should be typed in the search field to find "{goal}"?', {o: None for o in options})
+
+
+def WEB_VALUE(goal: str, options: list[str]) -> dict:
+    return choice(f'Which value of the list, described in context.options, helps to find "{goal}"?', {o: None for o in options})

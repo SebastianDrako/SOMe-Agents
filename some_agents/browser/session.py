@@ -9,6 +9,7 @@ import re
 import time
 from pathlib import Path
 
+from .policy import ReadOnlyGuard
 from .translate import Action, Snapshot, View, _norm, build, page_key
 
 HERE = Path(__file__).resolve().parent
@@ -28,18 +29,25 @@ class ActionError(RuntimeError):
 
 class Browser:
     def __init__(self, settle_ms: int = 350, max_wait_ms: int = 6000, headless: bool = True, executable: str | None = None,
-                 share: "Browser | None" = None, page=None):
-        """share, page: a second tab of the same browser (same cookies), driven on its own."""
+                 read_only: bool = False, share: "Browser | None" = None, page=None):
+        """share, page: a second tab of the same browser (same cookies), driven on its own.
+        read_only: the network itself refuses to send anything (see policy.py)."""
         self.settle_ms, self.max_wait_ms = settle_ms, max_wait_ms
         if share:
             self._pw = self._browser = None
             self._ctx = share._ctx
+            self._guard = share._guard
         else:
             from playwright.sync_api import sync_playwright
             self._pw = sync_playwright().start()
             exe = executable or os.environ.get("SOME_CHROMIUM")
             self._browser = self._pw.chromium.launch(headless=headless, executable_path=exe)
-            self._ctx = self._browser.new_context(viewport={"width": 1280, "height": 900}, locale="es-CO")
+            extra = {"service_workers": "block", "accept_downloads": False} if read_only else {}
+            self._ctx = self._browser.new_context(viewport={"width": 1280, "height": 900}, locale="es-CO", **extra)
+            self._guard = ReadOnlyGuard() if read_only else None
+            if self._guard:
+                self._ctx.route("**/*", self._guard.handle)
+                self._ctx.route_web_socket(re.compile(".*"), lambda ws: None)  # never connected: it could carry anything
             self._ctx.add_init_script(INIT)
         self.follow_tabs = True      # a journey keeps every tab itself
         self.annotate = None         # what a journey knows about each action
@@ -95,11 +103,15 @@ class Browser:
         try:
             if r.request.is_navigation_request() and r.frame == self.page.main_frame:
                 self._status = r.status
+                if self._guard and not 300 <= r.status < 400:
+                    self._guard.arrived()
         except Exception:
             pass
 
     def open(self, url: str) -> Snapshot:
         self._events, self._status = [], None
+        if self._guard:
+            self._guard.opened(url)
         if self.page is None:
             self._attach(self._ctx.new_page())
         try:
@@ -159,6 +171,8 @@ class Browser:
         return raw
 
     def snapshot(self) -> Snapshot:
+        if self._guard and self._guard.strays(self.page.url):
+            self.page.goto("about:blank")
         for attempt in range(3):
             try:
                 raw = self._raw(self.page.main_frame, "")
@@ -167,6 +181,8 @@ class Browser:
                 if attempt == 2:
                     raise
                 self.settle()
+        if self._guard:
+            self._events += self._guard.take()
         problems = list(self._events)
         if self._status and self._status >= 400:
             problems.append(f"http_{self._status}")
@@ -230,6 +246,8 @@ class Browser:
             raise ActionError(f"{a.line()} is gone")
         tabs = len(self._ctx.pages)
         try:
+            if self._guard:
+                self._guard.acting(a, kind)
             if kind == "click":
                 (self._element(a.via) if a.via else el).click(timeout=4000)
             elif kind == "hover":
@@ -248,16 +266,15 @@ class Browser:
         except ValueError:
             raise
         except Exception as e:
+            if self.page.is_closed():  # the action closed its own window: that is what it does, not a failure
+                return self._after_closing(before)
             self.last = self.snapshot()  # whoever decides next must see why
             now = next((b for b in self.last.actions if b.ref == a.ref), None)
             why = "covered by a dialog" if now and now.blocked else next((s for s in now.state if s.startswith("covered by")), "") if now else "it is gone"
             raise ActionError(f"{kind} on {a.line()} failed: {why or str(e).splitlines()[0][:160]}") from e
         self._touch()
         if self.page.is_closed():
-            if not self.follow_tabs or not self._ctx.pages:
-                return before
-            self.page = self._ctx.pages[-1]
-            return self._after(before)
+            return self._after_closing(before)
         if "new tab" in a.state:
             self._wait_until(lambda: len(self._ctx.pages) > tabs, 3000)
         now = self._after(before)
@@ -269,6 +286,12 @@ class Browser:
             self._attach(self._ctx.pages[-1])
             now = self._after(before)
         return now
+
+    def _after_closing(self, before: Snapshot) -> Snapshot:
+        if not self.follow_tabs or not self._ctx.pages:
+            return before
+        self.page = self._ctx.pages[-1]
+        return self._after(before)
 
     def _wait_until(self, done, ms: int) -> None:
         end = time.monotonic() + ms / 1000
@@ -311,6 +334,8 @@ class Browser:
         before = self.last or self.snapshot()
         self._events = []
         self._forget()
+        if self._guard:
+            self._guard.watching = True
         if how == "escape":
             self.page.keyboard.press("Escape")
         elif how == "outside" and before.outside:
