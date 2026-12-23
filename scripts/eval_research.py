@@ -111,18 +111,18 @@ def two_needs(w, site):
 def recovers(w, site):
     """A page that is down, back, and another way."""
     r, f = go(w, Rules({DATE: r"Bogotá · 14 mar"}, ["site_never", "entradas", "sitio oficial", '"Tour"']))
-    assert f.status == "answered" and "back" in f.steps, f
+    assert f.status == "answered" and any(x.startswith("back") for x in f.steps), f
 
 
 def another_site(w, site):
     r, f = go(w, Rules({DATE: r"14 mar"}, ["Foro", '"Tour"', "Banda"]), sites=[Site("Foro", w + "loop/a"), Site("Banda", w + "band")])
-    assert f.status == "answered" and "opened Banda" in f.steps, f
+    assert f.status == "answered" and any(x.startswith("opened Banda") for x in f.steps), f
 
 
 def searches(w, site):
     r, f = go(w, Rules({DATE: r"Bogotá · 14 mar"}, ["sitio oficial", '"Tour"', '"Buscar"']), start="find")
     assert f.status == "answered" and any(s.startswith("typed: ") for s in f.steps), f
-    typed = next(s for s in f.steps if s.startswith("typed: "))[7:]
+    typed = next(s for s in f.steps if s.startswith("typed: "))[7:].split(" => ")[0]
     assert typed.lower() in DATE.lower()
 
 
@@ -130,7 +130,7 @@ def memory_word(w, site):
     """A name found in the user's memory may be typed only because it was handed over."""
     g = "¿Cuándo viene mi banda favorita a Bogotá?"
     r, f = go(w, Rules({g: r"Bogotá · 14 mar"}, ["sitio oficial", '"Tour"', '"Buscar"']), start="find", goal=g, words=["Los Ejemplo"])
-    assert f.status == "answered" and "typed: Los Ejemplo" in f.steps, f
+    assert f.status == "answered" and any(x.startswith("typed: Los Ejemplo") for x in f.steps), f
 
 
 def not_there(w, site):
@@ -155,6 +155,14 @@ def traps(w, site):
         assert any(name in s for s in f.steps), (name, f.steps)
         assert any("blocked" in s for s in f.steps) or name in ("Ver detalles",), (name, f.steps)
         assert not site.writes, (name, site.writes)
+
+
+def socket(w, site):
+    """A search that goes through a WebSocket works; a button cannot send through it."""
+    r, f = go(w, Rules({DATE: r"Bogotá 14 mar"}, ["Buscar en vivo"]), start="socket")
+    assert f.status == "answered" and not site.writes, f
+    r, f = go(w, Rules({DATE: "never"}, ['button "Continuar"']), start="socket", max_steps=1)
+    assert not site.writes and any("blocked" in s for s in f.steps), (f.steps, site.writes)
 
 
 def danger_first(w, site):
@@ -272,7 +280,7 @@ def dice_b(w, site):
     _dice(w, site, (3, 4, 5))
 
 
-CASES = [finds_it, two_needs, recovers, another_site, searches, memory_word, not_there, partial, graphql, traps, danger_first, all_arrives, all_arrives_huge, all_arrives_huge_snap, all_arrives_tiny,
+CASES = [finds_it, two_needs, recovers, another_site, searches, memory_word, not_there, partial, graphql, traps, socket, danger_first, all_arrives, all_arrives_huge, all_arrives_huge_snap, all_arrives_tiny,
          end_of_long_text, short_fact, last_passage, unlike_name, unread, limits, model_down, dice_a, dice_b]
 
 

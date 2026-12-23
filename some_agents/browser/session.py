@@ -47,7 +47,7 @@ class Browser:
             self._guard = ReadOnlyGuard() if read_only else None
             if self._guard:
                 self._ctx.route("**/*", self._guard.handle)
-                self._ctx.route_web_socket(re.compile(".*"), lambda ws: None)  # never connected: it could carry anything
+                self._ctx.route_web_socket(re.compile(".*"), self._guard.handle_socket)
             self._ctx.add_init_script(INIT)
         self.follow_tabs = True      # a journey keeps every tab itself
         self.annotate = None         # what a journey knows about each action

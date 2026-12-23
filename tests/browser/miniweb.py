@@ -47,6 +47,10 @@ def route(path: str, method: str, body: str, cookies: dict, other: str):
     if p == "huge":
         return ok("Archivo", "<h1>Archivo</h1>" + "".join(f'<p>Entrada {i}: noticia sin relación número {i} <a href="/w/item/{i}">Ver {i}</a></p>' for i in range(700))
                   + '<p>Al final: Bogotá 14 mar 2027</p><p><a href="/w/band/tour">Rutas y horarios</a></p>')
+    if p == "socket":  # a search that only works through a WebSocket, and a button that sends through it
+        return ok("Buscar en vivo", """<input type=search aria-label="Buscar en vivo"><p id=out></p><button onclick="ws.send('BUY')">Continuar</button>
+            <script>const ws=new WebSocket(`ws://${location.host}/ws`);ws.onmessage=e=>out.innerHTML=e.data;
+            document.querySelector('input').oninput=e=>ws.send('q:'+e.target.value)</script>""")
     if p == "graphql":
         return 200, {}, "Bogotá 14 mar 2027"
     if p == "band":

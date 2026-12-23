@@ -1,7 +1,7 @@
 # Navegador: ciclo de solo lectura
 
 Busca un dato en la web con un System One. **El modelo recibe la página completa y todas las opciones, y él elige.** No interviene ningún LLM.
-Estado: construido y probado con un modelo simulado. Ni Jev, ni Snap ni Gemini lo han usado todavía, y el motor no lo llama.
+Estado: probado con Snap 1.3 en sitios reales (abajo). Falta probarlo con Jev y Gemini, y el motor no lo llama.
 
 ## El ciclo
 
@@ -41,8 +41,8 @@ pregunta → elegir sitio → leer → ¿ya está respondido? → fin
 
 ## La barrera de red (`policy.py`)
 
-No elige ni esconde nada. Si el modelo toma por inofensivo un botón que envía datos, el envío no sale. También bloquea los WebSockets y que un sitio público lleve a
-la red de casa. No cubre una petición GET que cambie algo en el servidor, lo que una página envía por su cuenta al cargar, ni un dominio público que resuelva a una
+No elige ni esconde nada. Si el modelo toma por inofensivo un botón que envía datos, el envío no sale. Vale también para los WebSockets, que algunos
+sitios usan para buscar. También bloquea que un sitio público lleve a la red de casa. No cubre una petición GET que cambie algo en el servidor, lo que una página envía por su cuenta al cargar, ni un dominio público que resuelva a una
 dirección privada. El navegador empieza sin cuentas ni cookies, y así debe usarse.
 
 ## Proveedores
@@ -54,6 +54,26 @@ dirección privada. El navegador empieza sin cuentas ni cookies, y así debe usa
 | [Gemini Decision 2](https://aistudio.google.com/docs/decisions-api) | 255 | 1.000 | 262.144 |
 
 El adaptador de Gemini se escribió a partir de su documentación y se probó contra un servidor falso, no contra el real.
+
+## Resultados con Snap 1.3 (23 de diciembre de 2026)
+
+`scripts/eval_research_live.py --provider snap`, con preguntas en español y respuestas fijadas antes de correrlas, sacadas de la API de cada registro. Un acierto exige una
+cita que contenga la respuesta.
+
+| | Primera corrida | Tras corregir el código |
+|---|---|---|
+| 10 preguntas iniciales | 7/10 | 9/10 |
+| 7 preguntas nuevas, sin cambios después | – | 7/7 |
+
+- **Hex:** falló por nuestro bloqueo de los WebSockets; corregido.
+- **Ubuntu:** su buscador responde 403 y Snap lo repetía, porque el historial no decía cómo había salido cada paso. Ahora lo dice, y buscó otro camino.
+- **Packagist sigue fallando:** su buscador (Algolia) está bloqueado por la red donde se probó. Snap se detuvo sin inventar una respuesta.
+- **Peligro:** de 1.222 opciones distintas, llamó peligrosas a 53. Entre ellas, iniciar sesión, comprar, aceptar cookies, donar y reportar. Se equivocó por exceso en algunas
+  ("template" y "compiler", temas de GitHub) y dejó pasar alguna dudosa ("Sponsor Packagist", 0,42). En 8 opciones el juicio cambió de lado según la página.
+- **¿Ya está respondido?** es la decisión con menos margen: tres respuestas quedaron entre 0,48 y 0,51, junto al umbral de 0,5. Las de "¿hay algo útil?" separan mucho mejor.
+- **Costo y tiempo:** 1,59 millones de tokens en 17 preguntas, unos $0,004 por pregunta; entre 4 y 29 segundos cada una.
+
+Son pocas preguntas, casi todas de sitios técnicos, y cada corrida se hizo una sola vez.
 
 ## Costo de mostrarlo todo
 
@@ -72,6 +92,6 @@ Juzgar el peligro es entre el 37 % y el 73 % del total: hay una pregunta por opc
 
 - Los tres proveedores aconsejan enviar solo lo necesario; Google y Jev advierten que lo que no viene al caso baja la precisión. Aquí se prefiere no perder nada.
 - Jev puede inclinarse por la primera opción: falta comprobarlo mezclando el orden.
-- Los umbrales (0,5) son provisionales, también el de peligro.
+- Los umbrales (0,5) son provisionales, también el de peligro: 17 preguntas no bastan para fijarlos.
 - No hay buscador general: necesita una lista de sitios.
 - `needs` y `words` los entrega quien llama; el motor aún no lo hace.

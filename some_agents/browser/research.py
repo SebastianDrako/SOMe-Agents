@@ -114,8 +114,10 @@ class Researcher:
                     self._read()
                     if not self.missing:
                         raise _Stop("")
+                    before = page_key(j.snap.url)
                     try:
                         self._move()
+                        self._outcome(before)
                         failures = 0
                     except Exception as e:
                         if not isinstance(e, ActionError) and not type(e).__module__.startswith("playwright"):
@@ -217,6 +219,13 @@ class Researcher:
 
     def _say(self, step: str) -> None:
         self.steps.append(step[:300])
+
+    def _outcome(self, before: str) -> None:
+        """The model remembers nothing: the history must say how each step went, not only what was done."""
+        s = self.j.snap
+        bad = [p for p in s.problems if p.startswith(("http_", "navigation_failed", "empty", "blocked_"))]
+        went = f"arrived at {s.title!r}" if page_key(s.url) != before else "same page" + ("" if self.j.tab.browser.changed else ", nothing changed")
+        self.steps[-1] += f" => {went}" + (f", unusable: {'; '.join(bad)[:120]}" if bad else "")
 
     # ------------------------------------------------------------------ start
     def _start(self) -> None:

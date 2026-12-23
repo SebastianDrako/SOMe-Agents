@@ -1,0 +1,31 @@
+# Questions with a known answer, on public sites. The answers were taken from the API of each registry on 2026-12-23,
+# before any model saw the questions: check them again before repeating the evaluation.
+# answer: pattern that a note must contain; null: it is not there, and the right thing is to say so.
+sites:
+  rubygems: { url: "https://rubygems.org/", about: "Registro de paquetes (gemas) de Ruby" }
+  crates: { url: "https://crates.io/", about: "Registro de paquetes (crates) de Rust" }
+  hex: { url: "https://hex.pm/", about: "Registro de paquetes de Elixir y Erlang" }
+  pubdev: { url: "https://pub.dev/", about: "Registro de paquetes de Dart y Flutter" }
+  packagist: { url: "https://packagist.org/", about: "Registro de paquetes de PHP" }
+  node: { url: "https://nodejs.org/en", about: "Sitio oficial de Node.js" }
+  ubuntu: { url: "https://ubuntu.com/", about: "Sitio oficial de Ubuntu" }
+  svelte: { url: "https://github.com/sveltejs/svelte", about: "Repositorio de Svelte en GitHub" }
+cases:
+  - { id: svelte_license, sites: [svelte], ask: "¿Qué licencia usa Svelte?", answer: '\bMIT\b' }
+  - { id: rails_version, sites: [rubygems], ask: "¿Cuál es la última versión de la gema rails?", answer: '8\.1\.4\.1' }
+  - { id: serde_version, sites: [crates], ask: "¿Cuál es la última versión del crate serde?", answer: '1\.0\.230' }
+  - { id: phoenix_license, sites: [hex], ask: "¿Qué licencia tiene el paquete phoenix de Elixir?", answer: '\bMIT\b' }
+  - { id: http_publisher, sites: [pubdev], ask: "¿Quién publica el paquete http de Dart?", answer: 'dart\.dev' }
+  - { id: monolog_php, sites: [packagist], ask: "¿Qué versión mínima de PHP necesita monolog/monolog?", answer: '8\.1' }
+  - { id: fs_cp_added, sites: [node], ask: "¿En qué versión de Node.js se añadió fs.cp?", answer: '16\.7\.0' }
+  - { id: ubuntu_support, sites: [ubuntu], ask: "¿Hasta qué año tiene soporte estándar Ubuntu 24.04 LTS?", answer: '2029' }
+  - { id: pick_the_site, sites: [rubygems, crates, pubdev, packagist], ask: "¿Cuál es la última versión de tokio, el paquete de Rust?", answer: '1\.55\.0' }
+  - { id: not_there, sites: [hex], ask: "¿Cuánto cuesta la entrada al concierto de Shakira en Bogotá?", answer: null }
+  # Second group: written after the first run, before running them
+  - { id: rand_license, sites: [crates], ask: "¿Qué licencia tiene el crate rand?", answer: 'Apache' }
+  - { id: rails_ruby, sites: [rubygems], ask: "¿Qué versión mínima de Ruby necesita la gema rails?", answer: '3\.2' }
+  - { id: ecto_version, sites: [hex], ask: "¿Cuál es la última versión del paquete ecto?", answer: '3\.15\.0' }
+  - { id: dio_license, sites: [pubdev], ask: "¿Qué licencia tiene el paquete dio?", answer: '\bMIT\b' }
+  - { id: node_lts, sites: [node], ask: "¿Cuál es la versión LTS más reciente de Node.js?", answer: '26\.15\.1' }
+  - { id: svelte_release, sites: [svelte], ask: "¿Cuál es la última versión publicada de Svelte?", answer: '5\.63\.0' }
+  - { id: not_there_2, sites: [pubdev, crates], ask: "¿En qué año murió Gabriel García Márquez?", answer: null }

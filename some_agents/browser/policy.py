@@ -28,7 +28,7 @@ class ReadOnlyGuard:
 
     Always refused: sending a form (a navigation that is not GET) and pages of the user's own network, unless the visit
     started there. After a button is used, refused too: any background request that is not GET, except GraphQL queries,
-    until another page is opened. Requests that a page makes just to load are let through: many read with POST.
+    until another page is opened; the same goes for what is sent through a WebSocket (some sites search through one). Requests that a page makes just to load are let through: many read with POST.
     """
 
     def __init__(self):
@@ -72,6 +72,20 @@ class ReadOnlyGuard:
             route.abort("blockedbyclient")
             return
         route.continue_()
+
+    def handle_socket(self, ws) -> None:
+        if not self.home and is_private_host(ws.url):
+            self._said.append(f"blocked_private_network: {ws.url[:120]}")
+            ws.close()
+            return
+        server = ws.connect_to_server()
+
+        def send(message) -> None:
+            if self.watching:
+                self._said.append(f"blocked_write: socket {ws.url[:100]}")
+            else:
+                server.send(message)
+        ws.on_message(send)  # what the server sends goes through by itself
 
     def arrived(self) -> None:
         """Another page has answered: what it asks for from now on is to load itself."""

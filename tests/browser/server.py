@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import threading
 import time
@@ -105,6 +107,21 @@ class Handler(SimpleHTTPRequestHandler):
                 self.wfile.write(part.encode())
                 self.wfile.flush()
                 time.sleep(0.4)
+            return
+        if u.path == "/ws":  # enough of a WebSocket for the fixtures: short text messages
+            key = hashlib.sha1((self.headers["Sec-WebSocket-Key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()
+            self.wfile.write(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                             b"Sec-WebSocket-Accept: " + base64.b64encode(key) + b"\r\n\r\n")
+            self.wfile.flush()
+            self.close_connection = True
+            while len(head := self.rfile.read(2)) == 2 and head[0] & 15 == 1:
+                mask = self.rfile.read(4)
+                text = bytes(c ^ mask[i % 4] for i, c in enumerate(self.rfile.read(head[1] & 127))).decode()
+                if text == "BUY":
+                    self.server.writes.append("socket")
+                out = "Bogotá 14 mar 2027".encode() if "ejemplo" in text.lower() else b"..."
+                self.wfile.write(bytes([0x81, len(out)]) + out)
+                self.wfile.flush()
             return
         if u.path == "/sse":
             self.send_response(200)
