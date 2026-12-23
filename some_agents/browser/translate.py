@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 MAX_CONTEXT = 160
 
@@ -28,6 +29,9 @@ class Action:
     via: str | None = None   # the visible label to click when the control itself is invisible
     blocked: bool = False    # something covers it
     box: list[int] = field(default_factory=list)
+    page: str = ""           # the page it was read on: refs start again on every page
+    doc: str = ""
+    marks: list[str] = field(default_factory=list)  # what the journey knows about it: visited, did nothing…
 
     def line(self) -> str:
         label = f'"{self.name}"' + (f" (icon: {self.hint})" if self.hint else "") if self.name else (f"(icon: {self.hint})" if self.hint else "(unnamed)")
@@ -79,6 +83,8 @@ class Snapshot:
     dismiss: list[str] = field(default_factory=list)   # ways to try to close the dialog on top: "escape", "outside"
     outside: list[float] | None = None                 # where to click for "outside"
     views: list[View] = field(default_factory=list)
+    doc: str = ""
+    plain: list[str] = field(default_factory=list)     # lines without the marks of the journey, to compare pages
 
     def text(self, max_chars: int | None = None) -> str:
         head = [f"PAGE {self.title!r} {self.url}"] + [f"! {p}" for p in self.problems]
@@ -286,7 +292,15 @@ def _json_ld(data: list, out: list[str]) -> list[dict]:
     return flat
 
 
-def build(raw: dict, problems: list[str]) -> Snapshot:
+def page_key(url: str) -> str:
+    """The same page under different addresses: no tracking parameters, no anchors (except #/routes)."""
+    u = urlsplit(url)
+    q = sorted((k, v) for k, v in parse_qsl(u.query, keep_blank_values=True) if not re.match(r"utm_|gclid$|fbclid$|msclkid$|mc_[ce]id$", k))
+    frag = u.fragment if re.match(r"!?/", u.fragment) else ""
+    return urlunsplit((u.scheme, u.netloc.lower(), u.path.rstrip("/") or "/", urlencode(q), frag))
+
+
+def build(raw: dict, problems: list[str], annotate=None) -> Snapshot:
     """raw: the result of snapshot.js, with every {"t": "frame"} already replaced by a {"t": "page"} node."""
     b = _Builder()
     b.add(raw["tree"], 0, [], "")
@@ -298,20 +312,26 @@ def build(raw: dict, problems: list[str]) -> Snapshot:
         return texts.get(ref[: ref.rfind("/") + 1], [])
     b.tell_apart(texts_of)
     b.place(texts_of)
-    lines, hidden = [], 0
+    for a in b.actions:
+        a.page, a.doc = page_key(raw["url"]), raw.get("doc", "")
+        a.marks = annotate(a) if annotate else []
+    lines, plain, hidden = [], [], 0
     for x in b.lines:
         if isinstance(x, (Action, View)):
             if x.blocked:
                 hidden += isinstance(x, Action)
                 continue
-            lines.append("    " + x.line())
+            plain.append("    " + x.line())
+            lines.append(plain[-1] + (f" <{', '.join(x.marks)}>" if isinstance(x, Action) and x.marks else ""))
             b.units.append(x.line().split("] ", 1)[1])
         else:
             lines.append(x)
+            plain.append(x)
     if hidden:
         lines.append(f"({hidden} actions are covered by something on top and cannot be used yet)")
     for f in raw.get("flashes", []):
         lines.append(f'(message that already disappeared: "{f}")')
+        plain.append(lines[-1])
         b.units.append(lines[-1])
     n = len(lines)
     data = _json_ld(raw.get("data", []), lines)
@@ -319,4 +339,4 @@ def build(raw: dict, problems: list[str]) -> Snapshot:
     dialog = raw.get("dialog")
     outside = dialog["outside"] if dialog else None
     return Snapshot(raw["url"], raw["title"], lines, b.units, b.actions, problems, b.opaque, raw["scrollers"], data, raw["stats"],
-                    (["escape"] + (["outside"] if outside else [])) if dialog else [], outside, b.views)
+                    (["escape"] + (["outside"] if outside else [])) if dialog else [], outside, b.views, raw.get("doc", ""), plain)

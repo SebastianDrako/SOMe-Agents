@@ -508,7 +508,7 @@
   // ---------------------------------------------------------------- data the page publishes for machines
   const data = [];
   for (const s of document.querySelectorAll('script[type="application/ld+json"]')) { try { data.push(JSON.parse(s.textContent)); } catch { /* malformed */ } }
-  return { url: location.href, title: document.title, tree, data, scrollers, dialog: blocker ? { outside: outsidePoint() } : null, stats,
+  return { doc: S.doc, url: location.href, title: document.title, tree, data, scrollers, dialog: blocker ? { outside: outsidePoint() } : null, stats,
     flashes: [...S.flashes].filter(f => !clean(document.body?.innerText).includes(f)),
     texts: texts.map(t => [t.s, [t.r.left + scrollX, t.r.top + scrollY, t.r.width, t.r.height].map(Math.round)]) };
 }

@@ -9,6 +9,8 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+import miniweb  # noqa: E402  (same folder)
+
 HERE = Path(__file__).resolve().parent
 TOUR = [
     {"id": "bogota", "city": "Bogotá", "country": "Colombia", "date": "14 mar 2027", "venue": "Movistar Arena", "available": True},
@@ -35,8 +37,29 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _miniweb(self) -> bool:
+        cookies = dict(c.strip().split("=", 1) for c in (self.headers.get("Cookie") or "").split(";") if "=" in c)
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+        port = self.server.server_address[1]
+        out = miniweb.route(self.path, self.command, body, cookies, f"http://127.0.0.1:{port + 1 if port % 2 else port - 1}")
+        if out is None:
+            return False
+        status, headers, html = out
+        data = html.encode()
+        self.send_response(status)
+        for k, v in {"Content-Type": "text/html; charset=utf-8", "Content-Length": str(len(data)), **headers}.items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+        return True
+
+    def do_POST(self):
+        self.do_GET()
+
     def do_GET(self):
         try:
+            if self._miniweb():
+                return
             self._route()
         except (BrokenPipeError, ConnectionResetError):
             pass

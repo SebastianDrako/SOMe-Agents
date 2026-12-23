@@ -1,4 +1,4 @@
-"""Browser translator: pure tests always run; a few pages run if Chromium is installed (all: scripts/eval_browser.py)."""
+"""Browser translator: pure tests always run; a few pages run if Chromium is installed (all: scripts/eval_browser.py, scripts/eval_journeys.py)."""
 
 from __future__ import annotations
 
@@ -13,8 +13,8 @@ from some_agents.browser.translate import build
 ROOT = Path(__file__).resolve().parent.parent
 CASES = {c["id"]: c for f in ("browser_cases", "browser_modal_cases", "browser_image_cases")
          for c in yaml.safe_load((ROOT / f"tests/eval/{f}.yaml").read_text(encoding="utf-8"))}
-NO_BUILD = ["v_posters", "v_frame", "v_covered", "v_canvas", "semantic", "div_soup", "traps", "visual_columns", "cookie_wall", "rerender", "dead_button", "closed_shadow",
-            "iframes", "canvas_app", "app_shell", "error500", "m_nested", "m_late", "m_outside", "m_iframe", "m_partial", "m_toast"]
+NO_BUILD = ["v_posters", "div_soup", "traps", "visual_columns", "rerender", "closed_shadow", "iframes", "app_shell", "error500",
+            "m_nested", "m_late", "m_partial", "m_toast"]
 
 
 def act(i, name, **k):
@@ -70,3 +70,18 @@ def test_page(site, case):
     ev, s = site
     ok, why, _ = ev.run_case({}, s, CASES[case])
     assert ok, why
+
+
+@pytest.mark.parametrize("name", ["research", "tabs", "lost_filter", "window_closes"])
+def test_journey(site, name):
+    import eval_journeys
+    from some_agents.browser import Journey
+    with Journey() as j:
+        getattr(eval_journeys, name)(j, site[1].url + "/w/")
+
+
+def test_the_same_page_has_one_key():
+    from some_agents.browser.translate import page_key
+    assert page_key("https://A.co/x/?b=2&a=1&utm_source=z#top") == page_key("https://a.co/x?a=1&b=2")
+    assert page_key("https://a.co/#/tour") != page_key("https://a.co/#/discos")
+    assert page_key("https://a.co/x?page=1") != page_key("https://a.co/x?page=2")

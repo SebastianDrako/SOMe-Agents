@@ -9,7 +9,7 @@ import re
 import time
 from pathlib import Path
 
-from .translate import Action, Snapshot, View, _norm, build
+from .translate import Action, Snapshot, View, _norm, build, page_key
 
 HERE = Path(__file__).resolve().parent
 INIT = (HERE / "init.js").read_text(encoding="utf-8")
@@ -27,21 +27,33 @@ class ActionError(RuntimeError):
 
 
 class Browser:
-    def __init__(self, settle_ms: int = 350, max_wait_ms: int = 6000, headless: bool = True, executable: str | None = None):
-        from playwright.sync_api import sync_playwright
+    def __init__(self, settle_ms: int = 350, max_wait_ms: int = 6000, headless: bool = True, executable: str | None = None,
+                 share: "Browser | None" = None, page=None):
+        """share, page: a second tab of the same browser (same cookies), driven on its own."""
         self.settle_ms, self.max_wait_ms = settle_ms, max_wait_ms
-        self._pw = sync_playwright().start()
-        exe = executable or os.environ.get("SOME_CHROMIUM")
-        self._browser = self._pw.chromium.launch(headless=headless, executable_path=exe)
-        self._ctx = self._browser.new_context(viewport={"width": 1280, "height": 900}, locale="es-CO")
-        self._ctx.add_init_script(INIT)
+        if share:
+            self._pw = self._browser = None
+            self._ctx = share._ctx
+        else:
+            from playwright.sync_api import sync_playwright
+            self._pw = sync_playwright().start()
+            exe = executable or os.environ.get("SOME_CHROMIUM")
+            self._browser = self._pw.chromium.launch(headless=headless, executable_path=exe)
+            self._ctx = self._browser.new_context(viewport={"width": 1280, "height": 900}, locale="es-CO")
+            self._ctx.add_init_script(INIT)
+        self.follow_tabs = True      # a journey keeps every tab itself
+        self.annotate = None         # what a journey knows about each action
+        self._code: set = set()
         self.page = None
         self._events: list[str] = []
         self._status: int | None = None
         self._timed_out = False
+        self._moved = False
         self.last: Snapshot | None = None
         self.added: list[str] = []
         self.removed: list[str] = []
+        if page is not None:
+            self._attach(page)
 
     def __enter__(self):
         return self
@@ -50,8 +62,11 @@ class Browser:
         self.close()
 
     def close(self) -> None:
-        self._browser.close()
-        self._pw.stop()
+        if self._browser:
+            self._browser.close()
+            self._pw.stop()
+        elif not self.page.is_closed():
+            self.page.close()
 
     # ------------------------------------------------------------------ pages
     def _attach(self, page) -> None:
@@ -59,10 +74,18 @@ class Browser:
         page.on("pageerror", lambda e: self._events.append(f"js_error: {str(e)[:120]}"))
         page.on("dialog", self._on_dialog)
         page.on("response", self._on_response)
-        self._code: set = set()  # scripts and styles on their way: modules load more modules
-        page.on("request", lambda r: self._code.add(r) if r.resource_type in ("script", "stylesheet") else None)
+        self._code = set()  # what is on its way: scripts that load more scripts, and the next page itself
+        page.on("request", lambda r: self._code.add(r) if r.resource_type in ("script", "stylesheet") or self._is_next_page(r) else None)
         page.on("requestfinished", lambda r: self._code.discard(r))
         page.on("requestfailed", lambda r: self._code.discard(r))
+
+    def _is_next_page(self, r) -> bool:
+        if not r.is_navigation_request():
+            return False
+        try:
+            return r.frame == self.page.main_frame
+        except Exception:  # a navigation that has no frame yet
+            return True
 
     def _on_dialog(self, d) -> None:
         self._events.append(f'dialog: {d.type} "{d.message[:200]}" (dismissed)')  # never accepted without being asked
@@ -86,6 +109,7 @@ class Browser:
         return self._look()
 
     def back(self) -> Snapshot:
+        self._events, self._status = [], None
         self.page.go_back(wait_until="commit")
         return self._look()
 
@@ -108,6 +132,8 @@ class Browser:
                     calm = 0.0
             except Exception:
                 pass  # navigating
+            if self.page.is_closed():
+                return
             self.page.wait_for_timeout(50)
         self._timed_out = True
 
@@ -146,7 +172,7 @@ class Browser:
             problems.append(f"http_{self._status}")
         if self._timed_out:
             problems.append("still_loading: the page never became quiet")
-        snap = build(raw, problems)
+        snap = build(raw, problems, self.annotate)
         if not snap.units and not snap.actions:
             snap.problems.append("empty: nothing visible on the page")
         return snap
@@ -168,6 +194,8 @@ class Browser:
     def _relocate(self, a: Action) -> Action:
         """The page may have redrawn since it was read: the same element can now mean something else."""
         now = self.last = self.snapshot()
+        if a.doc and a.doc != now.doc and a.page != page_key(now.url):
+            raise ActionError(f"{a.line()} belongs to another page ({a.page}); this is {now.url}")
 
         def score(b: Action) -> float:
             if b.role != a.role or b.blocked:
@@ -225,9 +253,27 @@ class Browser:
             why = "covered by a dialog" if now and now.blocked else next((s for s in now.state if s.startswith("covered by")), "") if now else "it is gone"
             raise ActionError(f"{kind} on {a.line()} failed: {why or str(e).splitlines()[0][:160]}") from e
         self._touch()
-        if len(self._ctx.pages) > tabs:
+        if self.page.is_closed():
+            if not self.follow_tabs or not self._ctx.pages:
+                return before
+            self.page = self._ctx.pages[-1]
+            return self._after(before)
+        if "new tab" in a.state:
+            self._wait_until(lambda: len(self._ctx.pages) > tabs, 3000)
+        now = self._after(before)
+        if kind == "click" and not self.changed and len(self._ctx.pages) == tabs and not self.page.is_closed():
+            # nothing yet: some pages act a moment later (a timer, an animation). Do not call it dead too soon
+            self._wait_until(lambda: len(self._ctx.pages) > tabs or self._code or self.page.url != before.url, 900)
+            now = self._after(before)
+        if self.follow_tabs and len(self._ctx.pages) > tabs:
             self._attach(self._ctx.pages[-1])
-        return self._after(before)
+            now = self._after(before)
+        return now
+
+    def _wait_until(self, done, ms: int) -> None:
+        end = time.monotonic() + ms / 1000
+        while time.monotonic() < end and not self.page.is_closed() and not done():
+            self.page.wait_for_timeout(50)
 
     def press(self, key: str) -> Snapshot:
         """A key on the focused field (Enter to search)."""
@@ -279,11 +325,11 @@ class Browser:
 
     def _touch(self) -> None:
         """The quiet period starts at the action, not at the last change before it."""
-        self.page.wait_for_timeout(60)
         try:
+            self.page.wait_for_timeout(60)
             self.page.evaluate("() => { if (window.__some) window.__some.lastChange = performance.now() }")
         except Exception:
-            pass  # navigating
+            pass  # navigating, or the page closed itself
 
     def scroll(self, sid: str = "page", amount: float = 0.8) -> Snapshot:
         before = self.last or self.snapshot()
@@ -295,13 +341,16 @@ class Browser:
         return self._after(before)
 
     def _after(self, before: Snapshot) -> Snapshot:
+        if self.page.is_closed():
+            return before
         now = self._look()
         strip = lambda s: re.sub(r"\[[\w/]+\] ", "", s.strip())  # noqa: E731
-        old, new = [strip(x) for x in before.lines], [strip(x) for x in now.lines]
+        old, new = [strip(x) for x in before.plain], [strip(x) for x in now.plain]
         self.added = [x for x in new if x not in old]
         self.removed = [x for x in old if x not in new]
+        self._moved = page_key(before.url) != page_key(now.url)
         return now
 
     @property
     def changed(self) -> bool:
-        return bool(self.added or self.removed)
+        return bool(self.added or self.removed or self._moved)

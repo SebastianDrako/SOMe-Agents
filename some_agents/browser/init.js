@@ -2,7 +2,8 @@
 (() => {
   if (window.__some) return;
   const S = { closed: new WeakMap(), clicks: new WeakSet(), presses: new WeakSet(), hovers: new WeakSet(), pending: 0, lastChange: performance.now(),
-              ids: new WeakMap(), els: new Map(), seq: 0, noise: new WeakMap(), flashes: new Set() };
+              ids: new WeakMap(), els: new Map(), seq: 0, noise: new WeakMap(), flashes: new Set(),
+              doc: Math.random().toString(36).slice(2) };  // tells this document from the next one
   Object.defineProperty(window, "__some", { value: S, enumerable: false });
   const PRESS = new Set(["mousedown", "mouseup", "pointerdown", "pointerup", "touchstart"]);
   const HOVER = new Set(["mouseenter", "mouseover", "pointerenter", "pointerover"]);
