@@ -1,6 +1,7 @@
 """The main agent looks things up on real sites with its browser skill (real System One: costs credits).
 
     python scripts/eval_explore_live.py [--provider snap] [--only id,id] [--log calls.json]
+    python scripts/eval_explore_live.py --ask "¿...?" --url https://example.com/ [--log calls.json]     # any question, one site
 
 The other skills are only their descriptions, so that choosing the browser is a real choice. No personal data is sent.
 """
@@ -44,6 +45,8 @@ def run(case: dict, provider: str) -> dict:
     spec.loader.exec_module(mod)
     skill_cfg = yaml.safe_load((folder / "config.yaml").read_text(encoding="utf-8"))
     skill_cfg["sites"]["svelte"] = {"url": "https://github.com/sveltejs/svelte", "about": "Repository of Svelte on GitHub."}
+    if case.get("url"):
+        skill_cfg["sites"] = {"site": {"url": case["url"], "about": "The site the user wants to look in, whatever the question is about."}}
     stub = Flow("stub", run=lambda p, ctx: {}, response=Response("(otra skill)"))
     skills = [Skill(f.name, (f / "SKILL.md").read_text(encoding="utf-8").strip(), stub)
               for f in sorted(folder.parent.iterdir()) if (f / "SKILL.md").exists() and f.name != "browser"]
@@ -67,14 +70,21 @@ if __name__ == "__main__":
     ap.add_argument("--only", default="")
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--log")
+    ap.add_argument("--ask", help="a question of your own (it goes to the System One provider); needs --url")
+    ap.add_argument("--url", help="where to start")
     a = ap.parse_args()
     cases = yaml.safe_load((ROOT / "tests/eval/research_live_cases.yaml").read_text(encoding="utf-8"))["cases"]
     cases = [c for c in cases if not a.only or c["id"] in a.only.split(",")]
+    if bool(a.ask) != bool(a.url):
+        ap.error("--ask and --url go together")
+    if a.ask:
+        cases = [{"id": "ask", "ask": a.ask, "url": a.url, "answer": "."}]  # nothing to compare with
     with ProcessPoolExecutor(a.jobs) as pool:
         results = list(pool.map(run, cases, [a.provider] * len(cases)))
     for r in results:
-        print(f"{'ok  ' if r['ok'] else 'FAIL'} {r['id']:16} {r['seconds']:3}s {len(r['calls'])} calls {r['tokens']} tokens\n     {r['reply'][:300]}")
+        print(f"{'    ' if a.ask else 'ok  ' if r['ok'] else 'FAIL'} {r['id']:16} {r['seconds']:3}s {len(r['calls'])} calls {r['tokens']} tokens\n     {r['reply'][:300]}")
         print("     " + " | ".join(f"{p['menu'][:40]} → {str(p['choice'])[:60]}" for p in r["path"]))
-    print(f"\n{sum(r['ok'] for r in results)}/{len(results)}  {sum(r['tokens'] for r in results)} tokens")
+    if not a.ask:
+        print(f"\n{sum(r['ok'] for r in results)}/{len(results)}  {sum(r['tokens'] for r in results)} tokens")
     if a.log:
         Path(a.log).write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
