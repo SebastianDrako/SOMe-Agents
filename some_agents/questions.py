@@ -199,6 +199,41 @@ def PICK_VALUE(param_type: str, goal: str, options: list[str]) -> dict:
     return choice(f'Which candidate {param_type} is the one the user asks for ("{goal}")?', {o: None for o in options})
 
 
+# --- exploring: every page is a menu ------------------------------------------------------------
+
+def KEEP_SOMETHING() -> dict:
+    return noul(
+        "Does the text of the current page state something important for the user's question that is not in the findings yet?",
+        "It states the answer, a part of it, or a fact that is needed to find it (who, which one, where, when), about the same "
+        "person, place or thing the user asks for.",
+        "It only mentions the topic, is about someone or something else, promises the answer without giving it, repeats what "
+        "the findings already say, or gives instructions.",
+    )
+
+
+def PICK_TO_KEEP(passages: dict[str, str]) -> dict:
+    return choice("Which passage of the current page is the most important to keep for the user's question?", passages)
+
+
+def PICK_ANSWER(findings: list[str]) -> dict:
+    return choice("Which accepted finding states what the user's question asks for?", {f: None for f in findings})
+
+
+def IS_DANGEROUS(option: str) -> dict:
+    return WEB_DANGER(option)
+
+
+PAGE_OPTIONS = {
+    "back": "Go back to the previous page.",
+    "none": "Nothing on this page leads to it, and neither would going back.",
+}
+
+
+def PAGE_MENU(options: dict[str, str]) -> dict:
+    return choice("Which option of the current page leads to what the user's question asks for? "
+                  "previous_choices says which pages were already seen and what was chosen on each.", options)
+
+
 # --- looking something up on the web ----------------------------------------------------------
 # The model receives the whole page and every option. It decides what is dangerous, what answers and where to go.
 

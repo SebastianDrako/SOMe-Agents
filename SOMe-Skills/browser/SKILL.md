@@ -1,0 +1,1 @@
+The web: open public internet pages and move through them to look up something that is not among the user's own things (facts, prices, versions, licences and authors of software, news, dates of public events, documentation).

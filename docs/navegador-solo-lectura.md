@@ -1,7 +1,7 @@
 # Navegador: ciclo de solo lectura
 
 Busca un dato en la web con un System One. **El modelo recibe la página completa y todas las opciones, y él elige.** No interviene ningún LLM.
-Estado: probado con Snap 1.3 en sitios reales (abajo). Falta probarlo con Jev y Gemini, y el motor no lo llama.
+Estado: probado con Snap 1.3 en sitios reales (abajo). Falta probarlo con Jev y Gemini, y el motor no lo llama: el agente principal navega con la [skill `browser`](skill-navegador.md).
 
 ## El ciclo
 

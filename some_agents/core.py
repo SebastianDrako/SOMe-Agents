@@ -26,7 +26,7 @@ class Context:
 class Option:
     name: str
     description: str | None = None
-    next: Union["Menu", "TypedMenu", "Flow", None] = None
+    next: Union["Menu", "TypedMenu", "Explore", "Flow", None] = None
     sets: dict = field(default_factory=dict)
 
 
@@ -53,6 +53,59 @@ class TypedMenu:
     param_type: str
     next: Union["Menu", "TypedMenu", "Flow", None] = None
     describes: str = ""  # what the value is for, e.g. "the email the user wants to reply to" (shown to the S1)
+
+    @property
+    def name(self) -> str:
+        return self.param
+
+
+@dataclass
+class Page:
+    """What the agent has in front of it while it explores: one page of a place. It is untrusted data."""
+
+    title: str
+    url: str
+    lines: list[tuple[str, str]]        # everything written on it, in order: (as shown, as quoted in an answer)
+    options: list["PlaceOption"]
+    content: str = ""                   # the text that is not an option
+    notices: list[str] = field(default_factory=list)
+
+
+@dataclass
+class PlaceOption:
+    key: tuple                          # the same option when it is seen again
+    name: str                           # what the page shows: this is what goes to previous_choices
+    description: str = ""
+    asks: Literal["text", "value", None] = None  # it needs a text to type, or one of `values`
+    values: list[str] = field(default_factory=list)
+
+
+class PlaceError(RuntimeError):
+    """The option could not be used; the agent is still somewhere and can choose again."""
+
+
+class Place:
+    """Somewhere the agent moves through by choosing options, whose menus are not known in advance (the web)."""
+
+    def look(self) -> Page:
+        raise NotImplementedError
+
+    def choose(self, option: PlaceOption, value: str | None = None) -> None:
+        """Use an option. The next look() shows where it led."""
+        raise NotImplementedError
+
+    def close(self) -> None:
+        pass
+
+
+@dataclass
+class Explore:
+    """A value found by moving through a place: every page is a menu. Result: params[param] =
+    {text, section, title, url, findings}: the finding that answers, and everything the System One kept on the way."""
+
+    param: str
+    open: Callable[[dict, "Context"], Place]
+    next: Union["Menu", "TypedMenu", "Flow", None] = None
 
     @property
     def name(self) -> str:
@@ -125,7 +178,7 @@ class Source:
 class Skill:
     name: str
     description: str
-    root: Union[Menu, TypedMenu, Flow]
+    root: Union[Menu, TypedMenu, Explore, Flow]
     exports: list[Source] = field(default_factory=list)
     guest_exposed: list[str] = field(default_factory=list)
     services: dict = field(default_factory=dict)
@@ -137,5 +190,5 @@ class Selector:
     type: str
 
 
-Node = Union[Menu, TypedMenu, Flow]
+Node = Union[Menu, TypedMenu, Explore, Flow]
 Params = dict[str, Any]

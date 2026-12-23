@@ -8,8 +8,9 @@ from datetime import date, datetime
 from typing import Callable
 
 from . import questions as Q
-from .core import Context, Flow, Item, Menu, Selector, Skill, Source, TypedMenu
+from .core import Context, Explore, Flow, Item, Menu, Selector, Skill, Source, TypedMenu
 from .embeddings import Embedder
+from .explore import explore
 from .store import Store
 from .system_one import Answer, SystemOne
 from .topics import fragment_candidates, topic_candidates
@@ -38,10 +39,13 @@ DEFAULT_THRESHOLDS = {
     "PICK_VALUE": 0.4,
     "PICK_ONE": 0.6,
     "PICK_FRAGMENT": 0.3,
+    "KEEP_SOMETHING": 0.5,
+    "IS_DANGEROUS": 0.5,
 }
 
 DEFAULT_LIMITS = {"max_calls": 50, "max_search_iterations": 6, "max_pages": 3, "topic_candidates": 8,
-                  "reuse_ttl_minutes": 30, "max_hops": 3, "fragment_candidates": 8}
+                  "reuse_ttl_minutes": 30, "max_hops": 3, "fragment_candidates": 8,
+                  "max_page_steps": 20, "max_kept_per_page": 5}
 
 
 def _dump_value(v) -> dict:
@@ -251,8 +255,11 @@ class Engine:
                            "chosen": choice, "options": {n: d for n, d in options.items() if n != "none"}})
         node = skills[choice].root
 
-        while isinstance(node, (Menu, TypedMenu)):
-            node = self._resolve_typed(run, node) if isinstance(node, TypedMenu) else self._resolve_menu(run, node)
+        while isinstance(node, (Menu, TypedMenu, Explore)):
+            if isinstance(node, Explore):
+                node = explore(self, run, node)
+            else:
+                node = self._resolve_typed(run, node) if isinstance(node, TypedMenu) else self._resolve_menu(run, node)
         if node is None:
             raise Reply("No sé qué hacer con eso.")
         return self._respond(run, node)
@@ -816,6 +823,10 @@ class Engine:
         searched = [d for d in (prev or {}).get("decisions", []) if d.get("how") == "search"]
         self._log(run, "code", "history.explain", {"message_id": run.ctx.last_turn["message_id"]},
                   {"searched": len(searched)})
+        explored = [d for d in (prev or {}).get("decisions", []) if "/explore:" in d["key"]]
+        if explored:
+            return "En el mensaje anterior navegué y me quedé con esto: " + "; ".join(
+                f"«{text}» ({page})" for d in explored for page, text in d["options"].items()) + "."
         if not searched:
             return "En el mensaje anterior no busqué nada: respondí con lo que me dijiste directamente."
         parts = []

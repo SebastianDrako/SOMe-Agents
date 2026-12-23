@@ -1,0 +1,11 @@
+# Browser skill configuration (read only: it looks things up, it does not buy or send)
+# sites: where the agent may start; it chooses one, and can change to another on the way.
+sites:
+  node: { url: "https://nodejs.org/en", about: "Official site of Node.js: versions and documentation." }
+  ubuntu: { url: "https://ubuntu.com/", about: "Official site of Ubuntu." }
+  rubygems: { url: "https://rubygems.org/", about: "Registry of Ruby packages (gems)." }
+  crates: { url: "https://crates.io/", about: "Registry of Rust packages (crates)." }
+  hex: { url: "https://hex.pm/", about: "Registry of Elixir and Erlang packages." }
+  pubdev: { url: "https://pub.dev/", about: "Registry of Dart and Flutter packages." }
+  packagist: { url: "https://packagist.org/", about: "Registry of PHP packages." }
+max_wait_ms: 6000             # how long to wait for a page to settle
