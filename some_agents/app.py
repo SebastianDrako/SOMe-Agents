@@ -13,7 +13,7 @@ from .engine import Engine
 from .llm import make_llm
 from .store import Store
 from .writer import make_writer
-from .system_one import TypeSafeClient
+from .system_one import make_system_one
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -40,7 +40,7 @@ def build_engine(cfg: dict, **engine_kwargs) -> Engine:
     s1cfg = cfg["system_one"]
     active = s1cfg["active"]
     prov = s1cfg["providers"][active]
-    client = TypeSafeClient(prov["base_url"], prov["model"], prov.get("api_key_env"))
+    client = make_system_one(prov)
 
     store = Store(cfg.get("storage", {}).get("path", "~/.some-agents/data.db"))
     ecfg = cfg.get("embeddings", {})

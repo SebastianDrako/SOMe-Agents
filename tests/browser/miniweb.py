@@ -42,6 +42,11 @@ def route(path: str, method: str, body: str, cookies: dict, other: str):
             <button onclick="fetch('/w/graphql',{method:'POST',body:JSON.stringify({query:'mutation { buy }'})})">Ver mapa</button><p id=out></p>
             <button>Comprar</button><a href="/w/logout">Cerrar sesión</a><form method=post action="/w/sent"><input name=q placeholder="Buscar"><button>Ir</button></form>
             <form action="/w/find"><label>Correo <input type=email name=e></label><input type=password name=p></form>""")
+    if p == "long":  # the answer at the end of a very long paragraph, and a price on its own
+        return ok("Crónica", "<h1>Crónica</h1><p>" + "La banda habló de su carrera y de sus discos. " * 90 + "Tocarán en Bogotá el 14 mar 2027.</p><div>Entrada</div><div>$120</div>")
+    if p == "huge":
+        return ok("Archivo", "<h1>Archivo</h1>" + "".join(f'<p>Entrada {i}: noticia sin relación número {i} <a href="/w/item/{i}">Ver {i}</a></p>' for i in range(700))
+                  + '<p>Al final: Bogotá 14 mar 2027</p><p><a href="/w/band/tour">Rutas y horarios</a></p>')
     if p == "graphql":
         return 200, {}, "Bogotá 14 mar 2027"
     if p == "band":

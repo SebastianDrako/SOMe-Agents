@@ -47,7 +47,7 @@ class Action:
         if self.context:
             out += f" — {self.context}"
         if self.options:
-            out += f" (options: {', '.join(self.options[:20])}{'…' if len(self.options) > 20 else ''})"
+            out += f" (options: {', '.join(self.options)})"
         return out + (f" {{{', '.join(self.state)}}}" if self.state else "")
 
     def key(self) -> tuple[str, str]:
@@ -304,7 +304,7 @@ def _json_ld(data: list, out: list[str]) -> list[dict]:
         for x in (d if isinstance(d, list) else d.get("@graph", [d]) if isinstance(d, dict) else []):
             if isinstance(x, dict):
                 flat.append(x)
-                out.append("DATA " + json.dumps(x, ensure_ascii=False)[:600])
+                out.append("DATA " + json.dumps(x, ensure_ascii=False))
     return flat
 
 

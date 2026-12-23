@@ -1,7 +1,7 @@
-"""What a read-only visit may do. Two independent barriers, both in code: the model is never asked to behave.
+"""The network barrier of a read-only visit.
 
-1. `refuse(action)`: what is not reading is not even offered.
-2. `ReadOnlyGuard`: if something offered turns out to send data, the request never leaves.
+What is dangerous is decided by the System One, which sees every option (see research.py). This does not choose or hide
+anything: if something it took for harmless turns out to send data, the request never leaves.
 """
 
 from __future__ import annotations
@@ -12,39 +12,6 @@ import re
 from urllib.parse import urlsplit
 
 from .translate import Action
-
-# Buttons whose name says that they do something. Links are judged more loosely: following one only opens a page.
-_DOES = re.compile(r"\b(buy|purchase|check ?out|order now|pay|donate|book|reserve|add to|subscribe|sign ?(in|up|out)|log ?(in|out)|register|"
-                   r"delete|remove|send|submit|post|publish|reply|comment|follow|unfollow|like|vote|install|download|upload|save|edit|create|"
-                   r"comprar?|pagar|carrito|agregar|añadir|suscri\w*|iniciar sesi[oó]n|cerrar sesi[oó]n|ingresar|registr\w*|borrar|eliminar|"
-                   r"enviar|publicar|responder|comentar|seguir|me gusta|votar|reservar|donar|descargar|subir|guardar|editar|crear)\b", re.I)
-_LINK_DOES = re.compile(r"(log|sign)[-_ ]?out|logoff|cerrar[-_ ]?sesi|unsubscribe|desuscri|delete|eliminar|borrar|add[-_ ]?to[-_ ]?(cart|basket)|"
-                        r"(cart|carrito|basket)/add|[?&](action|do|add-to-cart)=|agregar al carrito", re.I)
-
-_FILE = re.compile(r"\.(zip|t?gz|bz2|xz|7z|rar|exe|msi|dmg|pkg|deb|rpm|apk|iso|jar|whl|gem|mp[34]|csv|xlsx?|docx?|pptx?|pdf)$", re.I)  # not pages
-
-
-def refuse(a: Action) -> str | None:
-    """Why an action is not reading, or None if it may be offered."""
-    form = a.form or {}
-    if a.role == "link":
-        if a.href and urlsplit(a.href).scheme not in ("http", "https"):
-            return "not a page"
-        if a.download or _FILE.search(urlsplit(a.href or "").path):
-            return "downloads a file"
-        return "does something" if _LINK_DOES.search(f"{a.name} {a.href or ''}") else None
-    if form.get("private"):
-        return "belongs to a private form"
-    if form.get("post") and (form.get("submit") or a.role != "button"):
-        return "belongs to a form that sends data"
-    if a.role in ("textbox", "searchbox", "spinbutton", "slider"):
-        return None if a.search and a.type not in ("password", "email", "tel") else "not a search field"
-    if a.role == "file" or a.type == "file":
-        return "uploads a file"
-    if a.role in ("select", "checkbox", "radio", "switch", "option", "tab", "hover menu"):
-        return None
-    return "does something" if _DOES.search(f"{a.name} {a.hint} {a.also}") else None
-
 
 def is_private_host(url: str) -> bool:
     host = urlsplit(url).hostname or ""

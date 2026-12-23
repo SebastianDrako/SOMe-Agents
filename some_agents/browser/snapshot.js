@@ -177,7 +177,7 @@
     const sr = !visible && !isField ? clean([...el.querySelectorAll("*")].filter(e => !e.children.length && !NONE.has(e.localName)).map(e => e.textContent).join(" ")) : "";
     const svg = clean(el.querySelector("title")?.textContent || (el.localName !== "a" && el.closest?.("svg") ? el.querySelector(":scope > title")?.textContent : ""));
     const name = visible || aria || label || ph || svg || clean(el.title || el.getAttribute("alt")) || sr;
-    if (name) return { name: name.slice(0, 160), hint: /[\p{L}\p{N}]/u.test(name) ? "" : hintOf(el) };  // "+", "›": the symbol and what it is called
+    if (name) return { name, hint: /[\p{L}\p{N}]/u.test(name) ? "" : hintOf(el) };  // "+", "›": the symbol and what it is called
     if (isField) { const n = nearLabel(el); if (n) return { name: n }; }
     return { name: "", hint: hintOf(el) };
   }
@@ -470,7 +470,7 @@
       if (!nm.name && !nm.hint) { a.unnamed = true; stats.unnamed++; }
       if (n.via) a.via = idOf(n.via);
       if (n.card) a.card = true;
-      if (el.localName === "select") { a.value = clean(el.selectedOptions[0]?.text); a.options = [...el.options].slice(0, 60).map(o => clean(o.text)); }
+      if (el.localName === "select") { a.value = clean(el.selectedOptions[0]?.text); a.options = [...el.options].map(o => clean(o.text)); }
       else if (FIELD.has(n.r) && el.type !== "password") a.value = el.value ?? clean(el.innerText);
       if (el.localName === "a") { const h = el.getAttribute("href") || ""; if (!/^(#|javascript:|$)/.test(h)) { a.href = el.href; if (el.target === "_blank") a.state.push("new tab"); } }
       const form = el.form || el.closest?.("form");

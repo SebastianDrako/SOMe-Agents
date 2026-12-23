@@ -20,7 +20,7 @@ from some_agents.app import load_config, load_skills  # noqa: E402
 from some_agents.embeddings import CachedEmbedder, GemmaEmbedder  # noqa: E402
 from some_agents.engine import Engine  # noqa: E402
 from some_agents.store import Store  # noqa: E402
-from some_agents.system_one import TypeSafeClient  # noqa: E402
+from some_agents.system_one import make_system_one  # noqa: E402
 from some_agents.llm import make_llm  # noqa: E402
 from some_agents.writer import make_writer  # noqa: E402
 
@@ -57,7 +57,7 @@ def main() -> None:
     cfg = load_config(ROOT / "config.yaml")
     s1cfg = cfg["system_one"]
     prov = s1cfg["providers"][s1cfg["active"]]
-    client = TypeSafeClient(prov["base_url"], prov["model"], prov.get("api_key_env"))
+    client = make_system_one(prov)
     cache = Store(ROOT / cfg["storage"]["path"])
     embedder = CachedEmbedder(GemmaEmbedder(), cache)
     skills = load_skills(ROOT / "SOMe-Skills", embedder)

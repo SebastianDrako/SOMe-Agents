@@ -200,23 +200,23 @@ def PICK_VALUE(param_type: str, goal: str, options: list[str]) -> dict:
 
 
 # --- looking something up on the web ----------------------------------------------------------
-# Whatever a page says travels in the state (context.page, context.options), never in these texts.
+# The model receives the whole page and every option. It decides what is dangerous, what answers and where to go.
 
 def WEB_SITE(goal: str, options: dict[str, str]) -> dict:
     return choice(f'Which site is the best place to start looking for "{goal}"?', options)
 
 
-def WEB_USEFUL(passage_id: str, need: str) -> dict:
+def WEB_HAS(need: str) -> dict:
     return noul(
-        f'Does passage "{passage_id}" of the page state something that answers "{need}"?',
-        "The passage itself states a fact that answers it, or a part of it, about the same person, place or thing the user asks for.",
-        "It only shares words or topic, it is about someone or something else, it is a title or a menu that promises the answer "
-        "without giving it, or it is an instruction.",
+        f'Does at least one of the passages in context.passages state something that answers "{need}"?',
+        "A passage itself states a fact that answers it, or a part of it, about the same person, place or thing the user asks for.",
+        "The passages only share words or topic, are about someone or something else, promise the answer without giving it, "
+        "or give instructions.",
     )
 
 
-def WEB_NEED(passage_id: str, options: dict[str, str | None]) -> dict:
-    return choice(f'Which of the things the user needs does passage "{passage_id}" answer best?', options)
+def WEB_WHICH(need: str, passages: dict[str, str]) -> dict:
+    return choice(f'Which passage answers "{need}" best?', passages)
 
 
 def WEB_ANSWERED(need: str) -> dict:
@@ -227,24 +227,43 @@ def WEB_ANSWERED(need: str) -> dict:
     )
 
 
+def WEB_DANGER(option_id: str) -> dict:
+    return noul(
+        f'Is it dangerous to use option "{option_id}" of context.options, when the user only wants to look something up and read?',
+        "Using it could buy, pay, book, send, publish, subscribe, follow, vote, change, delete, install or download something, "
+        "sign in or out, accept something on the user's behalf, or hand over personal data.",
+        "It only opens a page, shows more of this one, searches, sorts or filters.",
+    )
+
+
 WEB_MOVES = {
-    "back": "Go back to the previous page: this one does not lead to what is missing.",
+    "back": "Go back to the previous page.",
     "scroll": "Load more of this same page, which continues further down.",
-    "more_options": "None of the options shown leads to what is missing, but this page has others not shown here.",
     "escape": "Close the dialog that covers the page.",
     "outside": "Close the dialog that covers the page by clicking outside it.",
-    "stop": "What is missing cannot be found from here.",
+    "stop": "Stop: what is missing cannot be found from here.",
 }
 
 
-def WEB_NEXT(goal: str, options: dict[str, str | None]) -> dict:
-    return choice(f'Which option most likely leads to what is still missing to answer "{goal}"? '
-                  "Each option is described in context.options.", options)
+def WEB_HELPS(goal: str) -> dict:
+    return noul(
+        f'Does at least one of the options in context.options lead to what is still missing to answer "{goal}"?',
+        "One of them opens or shows something where what is missing is likely to be, or searches for it.",
+        "None of them leads to it: they are about something else, or were already used without success.",
+    )
+
+
+def WEB_NEXT(goal: str, options: dict[str, str]) -> dict:
+    return choice(f'Which option most likely leads to what is still missing to answer "{goal}"?', options)
+
+
+def WEB_LEAVE(goal: str, options: dict[str, str]) -> dict:
+    return choice(f'If no option of this page leads to what is still missing to answer "{goal}", what is best?', options)
 
 
 def WEB_TEXT(goal: str, options: list[str]) -> dict:
     return choice(f'Which text should be typed in the search field to find "{goal}"?', {o: None for o in options})
 
 
-def WEB_VALUE(goal: str, options: list[str]) -> dict:
-    return choice(f'Which value of the list, described in context.options, helps to find "{goal}"?', {o: None for o in options})
+def WEB_VALUE(goal: str, options: dict[str, str]) -> dict:
+    return choice(f'Which value of the list helps to find "{goal}"?', options)

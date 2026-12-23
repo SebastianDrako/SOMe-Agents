@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import random
+import re
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
@@ -18,8 +19,9 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tests" / "browser")]
 from server import Site  # noqa: E402
 
 from some_agents.browser import ActionError, Journey  # noqa: E402
-from some_agents.browser.policy import refuse  # noqa: E402
 from some_agents.browser.translate import page_key  # noqa: E402
+
+FILE = re.compile(r"\.(zip|t?gz|xz|exe|msi|dmg|pkg|deb|rpm|jar|whl|gem|pdf)$", re.I)  # the walk only follows pages
 
 
 def one(j, *terms, role=None):
@@ -238,7 +240,7 @@ def walk(url: str, steps: int = 12, seed: int = int(os.environ.get("SEED", 7))) 
         j.open(url)
         for i in range(steps):
             here = j.snap
-            links = [a for a in here.actions if a.href and a.href.split("/")[2:3] == [host] and not a.blocked and not a.marks and a.name and not refuse(a)
+            links = [a for a in here.actions if a.href and a.href.split("/")[2:3] == [host] and not a.blocked and not a.marks and a.name and not FILE.search(a.href)
                      and not any(x in a.href.lower() for x in ("login", "logout", "sign", "download", "/raw/", ".zip", ".gz", ".xml", ".rss", "atom"))]
             go_back = len(j.tab.trail) > 1 and (not links or rnd.random() < 0.35)
             if not go_back and not links:

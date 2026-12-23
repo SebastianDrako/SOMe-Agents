@@ -1,52 +1,77 @@
 # Navegador: ciclo de solo lectura
 
-Busca un dato en la web con un System One. **El modelo solo elige; el código hace todo lo demás.** No interviene ningún LLM.
-Estado: construido y probado con un modelo simulado. Ni Jev ni Snap lo han usado todavía, y el motor no lo llama.
+Busca un dato en la web con un System One. **El modelo recibe la página completa y todas las opciones, y él elige.** No interviene ningún LLM.
+Estado: construido y probado con un modelo simulado. Ni Jev, ni Snap ni Gemini lo han usado todavía, y el motor no lo llama.
 
 ## El ciclo
 
 ```
-pregunta → elegir sitio → leer → ¿hay notas nuevas? → ¿ya está respondido? → fin
-                           ↑            │ no                  │ no
-                           └────────── moverse ←──────────────┘
+pregunta → elegir sitio → leer → ¿ya está respondido? → fin
+                           ↑             │ no
+                           │      ¿qué opciones son peligrosas?
+                           │             ↓
+                           └── ¿cuál de las demás lleva a lo que falta?
 ```
 
-| Decisión | Pregunta | Cuántas |
-|---|---|---|
-| `WEB_SITE` | ¿Por qué sitio empezar? | 1 (ninguna si solo hay uno) |
-| `WEB_USEFUL` | ¿Este fragmento responde lo que falta? | una por fragmento, hasta 20 en una llamada |
-| `WEB_NEED` | ¿Cuál de las cosas pedidas responde? | solo si faltan varias |
-| `WEB_ANSWERED` | ¿Las notas ya responden? | solo cuando hay notas nuevas |
-| `WEB_NEXT` | ¿Qué opción lleva a lo que falta? | 1, con unas 23 opciones |
-| `WEB_TEXT`, `WEB_VALUE` | ¿Qué escribir en el buscador? ¿Qué valor de la lista? | solo al buscar o filtrar |
+| Decisión | Pregunta |
+|---|---|
+| `WEB_SITE` | ¿Por qué sitio empezar? |
+| `WEB_READ` | ¿Algún fragmento responde lo que falta? ¿Cuál? (se repite hasta que no quede ninguno) |
+| `WEB_ANSWERED` | ¿Las notas ya responden? |
+| `WEB_DANGER` | Por cada opción: ¿es peligroso usarla si solo quiero leer? |
+| `WEB_NEXT` | ¿Alguna opción ayuda? ¿Cuál es la mejor? |
+| `WEB_LEAVE` | Si ninguna ayuda: ¿bajar, volver, ir a otro sitio o parar? |
+| `WEB_TEXT`, `WEB_VALUE` | ¿Qué escribir en el buscador? ¿Qué valor de la lista? |
 
-Además de los enlaces y botones, `WEB_NEXT` puede ofrecer: volver, bajar, ver otras opciones, cerrar un diálogo, ir a otro sitio o parar.
+"¿Alguna?" y "¿cuál?" van por separado porque un System One siempre elige algo, aunque nada sirva.
 
-## Lo que decide el código
+## Qué no decide el código
 
-- **Qué se muestra.** Los embeddings eligen los 20 fragmentos y las 20 opciones más cercanos a lo que falta. `more_options` pide los siguientes.
-- **Qué se escribe.** Solo frases de la propia pregunta o palabras que se le entreguen (`words`), por ejemplo el nombre de la banda sacado de la memoria.
-- **Qué se responde.** Citas literales con su dirección; si las fuentes de un mismo dato no coinciden, se dice. No se redacta nada.
-- **Cuándo parar.** 40 decisiones, 20 pasos, 12 páginas, 120 segundos o 4 fallos seguidos. El tiempo se revisa entre decisiones: un paso lento puede pasarse.
+- **No preselecciona** textos ni opciones. No hay listas de palabras prohibidas: el peligro lo juzga el modelo viendo todas las opciones.
+- **No recorta.** Si algo no cabe en una petición, se reparte en varias según los límites de cada proveedor (`capacity` en `config.yaml`).
+  La página completa acompaña a cada grupo si cabe; si no, cada grupo lleva su parte. Entre los ganadores de cada grupo se vuelve a elegir.
 
-## Solo lectura: dos barreras (`policy.py`)
+## Qué sí hace el código
 
-1. **No se ofrece:** comprar, enviar, publicar, seguir, iniciar o cerrar sesión, descargar, campos que no son de búsqueda y formularios que envían datos.
-2. **No sale:** si un botón de nombre inocente intenta enviar algo, la red lo rechaza. También se bloquean los WebSockets y que un sitio público lleve a la red de casa.
+- Quita solo lo que **no se puede pulsar**: lo desactivado, lo tapado por un diálogo y lo que ya falló o no mostró nada nuevo. Queda anotado en `left_out`, igual
+  que lo que el modelo llamó peligroso.
+- Escribe solo la pregunta, frases suyas o palabras que se le entreguen (`words`), por ejemplo el nombre de la banda sacado de la memoria.
+- Responde con citas literales y su dirección. Si faltó leer algo, lo dice.
+- Se detiene a las 150 llamadas, 20 pasos, 12 páginas, 300 segundos o 4 fallos seguidos. Son valores provisionales, no medidos.
 
-Los textos de la página viajan como datos, marcados `trusted: false`, y nunca dentro de una pregunta.
+## La barrera de red (`policy.py`)
 
-Lo que **no** cubre: una petición GET que cambie algo en el servidor bajo un nombre inocente; lo que la página envía por su cuenta al cargar; y un dominio
-público que resuelva a una dirección privada. El navegador empieza sin cuentas ni cookies, y así debe usarse.
+No elige ni esconde nada. Si el modelo toma por inofensivo un botón que envía datos, el envío no sale. También bloquea los WebSockets y que un sitio público lleve a
+la red de casa. No cubre una petición GET que cambie algo en el servidor, lo que una página envía por su cuenta al cargar, ni un dominio público que resuelva a una
+dirección privada. El navegador empieza sin cuentas ni cookies, y así debe usarse.
 
-## Tamaño de cada decisión
+## Proveedores
 
-Medido en GitHub, Node, Ubuntu y pub.dev, sumando preguntas y estado: 11.400–13.900 caracteres para leer y 2.500–3.300 para moverse.
+| | Opciones por pregunta | Preguntas | Contexto (petición / pregunta) |
+|---|---|---|---|
+| [Jev](https://docs.typesafe.ai/models) | 255 | sin tope propio | 64.000 / 32.000 |
+| [Snap 1.3](https://docs.subq.ai/endpoints/decisions-api/) | 2.500 | 256 | 384.000 |
+| [Gemini Decision 2](https://aistudio.google.com/docs/decisions-api) | 255 | 1.000 | 262.144 |
 
-## Límites
+El adaptador de Gemini se escribió a partir de su documentación y se probó contra un servidor falso, no contra el real.
 
+## Costo de mostrarlo todo
+
+Tokens estimados por exceso (3 caracteres por token) para leer una página entera, juzgar todas sus opciones y elegir:
+
+| Página | Proveedor | Llamadas | Tokens | Costo aproximado |
+|---|---|---|---|---|
+| GitHub, Ubuntu (159–209 acciones) | cualquiera | 4–6 | 93.000–100.000 | $0,004 (Jev, Snap), $0,01 (Gemini) |
+| `fs` de Node (2.997 acciones, caso extremo) | Jev | 45 | 1.220.000 | $0,05 |
+| | Snap | 18 | 2.220.000 | $0,09 |
+| | Gemini | 45 | 1.220.000 | $0,12 |
+
+Juzgar el peligro es entre el 37 % y el 73 % del total: hay una pregunta por opción. El juicio se recuerda y no se repite si la misma página vuelve a mostrar la opción.
+
+## Por medir
+
+- Los tres proveedores aconsejan enviar solo lo necesario; Google y Jev advierten que lo que no viene al caso baja la precisión. Aquí se prefiere no perder nada.
+- Jev puede inclinarse por la primera opción: falta comprobarlo mezclando el orden.
+- Los umbrales (0,5) son provisionales, también el de peligro.
 - No hay buscador general: necesita una lista de sitios.
-- Los umbrales (0,5) son provisionales: hay que ajustarlos con Jev y con Snap.
-- La documentación de `fs` de Node, enorme, tarda unos 10 segundos por paso.
-- La preselección se probó con el embedder de pruebas, no con el real. Si descarta lo importante, el modelo no llega a verlo.
-- `needs` (las partes de la pregunta) y `words` los entrega quien llama; el motor aún no lo hace.
+- `needs` y `words` los entrega quien llama; el motor aún no lo hace.
